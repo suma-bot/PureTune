@@ -2965,10 +2965,10 @@
                                         </Border>
                                     </WrapPanel>
                                     <Grid>
-                                        <TextBlock Text="PureTune v1.0 · .NET 10 Native WPF · BASS Gapless Engine" FontSize="11"
+                                        <TextBlock Text="PureTune v1.1.0 · .NET 10 Native WPF · BASS Gapless Engine" FontSize="11"
                                                    Foreground="{DynamicResource ThemeTextSecondary}" Opacity="0.76" VerticalAlignment="Center"/>
                                         <Button HorizontalAlignment="Right" VerticalAlignment="Center" Padding="6,2"
-                                                ToolTip="打开 GitHub 仓库：https://github.com/i-han9/PureTune"
+                                                ToolTip="打开 GitHub 仓库：https://github.com/suma-bot/PureTune"
                                                 Style="{StaticResource IconButtonStyle}" Click="OpenGitHubRepo_Click">
                                             <TextBlock Text="by i-han9 · GitHub ↗" FontSize="11" FontWeight="Medium"
                                                        Foreground="{DynamicResource ThemeTextSecondary}" Opacity="0.78"/>

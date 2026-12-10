@@ -1,4 +1,4 @@
-PureTune · 音乐云盘与混合歌单版（Windows 10/11，64 位）
+PureTune v1.1.0 · 音乐云盘与混合歌单版（Windows 10/11，64 位）
 
 1. 将压缩包完整解压，双击 PureTune.exe。此版自带 .NET 运行环境。
 2. 点右上角齿轮，分别登录自己的网易云音乐和 QQ 音乐账号。
@@ -10,5 +10,6 @@ PureTune · 音乐云盘与混合歌单版（Windows 10/11，64 位）
 
 默认点击关闭会收进系统托盘，音乐继续。要完全退出，在任务栏右下角右键 PureTune 图标，选择“退出 PureTune”。
 
-原项目：https://github.com/suma-bot/PureTune
+本版仓库：https://github.com/suma-bot/PureTune
+原作者：i-han9。贡献者：huaibot（https://github.com/huai-bot）。
 自研代码遵循 MIT；BASS、BASSmix 和 BASSFLAC 是 Un4seen Developments 的原生音频库，非商业使用须遵守其许可：https://www.un4seen.com/bass.html

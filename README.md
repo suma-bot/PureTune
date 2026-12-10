@@ -1,7 +1,11 @@
 # PureTune
 
 > 轻量级 Windows 原生桌面音乐播放器 · 基于 **.NET 10 WPF** 与 **BASS 0ms 无缝连播引擎**  
-> Author: **i-han9**
+> 原作者：[i-han9](https://github.com/i-han9)
+
+**[下载 Windows 64 位播放器](https://github.com/suma-bot/PureTune/releases/latest/download/PureTune-Windows-x64.zip)** · [查看发布说明](https://github.com/suma-bot/PureTune/releases/latest)
+
+适用于 Windows 10 / 11。完整解压后双击 `PureTune.exe`，无需另装 .NET。
 
 PureTune 是一款专为追求**极致低资源占用、流畅动效与原生质感**的 Windows 用户打造的第三方桌面音乐播放器，支持 **网易云音乐** 与 **QQ 音乐** 双平台自有账号接入。相比传统的 Chromium / Electron 套壳客户端，PureTune 基于 .NET 10 原生 WPF 构建，无内置浏览器内核开销，支持最小化及全屏游戏/视频场景下的自动低功耗瘦身模式。
 
@@ -78,7 +82,7 @@ PureTune 是一款专为追求**极致低资源占用、流畅动效与原生质
 - [.NET 10 SDK](https://dotnet.microsoft.com/)
 
 ### 编译与运行
-本次源码包已包含改动：解压后进入含 `CloudLitePlayer` 的目录，直接运行下面的 `dotnet` 命令。`git clone` 指向上游原项目；对照性能基线时需要它的 `11b0caa` 版本历史。
+从下面的仓库克隆即可获得包含云盘和混合歌单的源码。如果已经从发布页下载了源码压缩包，解压后进入含 `CloudLitePlayer` 的目录，从 `dotnet build` 这一步开始。
 
 ```powershell
 git clone https://github.com/suma-bot/PureTune.git
@@ -103,7 +107,7 @@ dotnet publish CloudLitePlayer/CloudLitePlayer.csproj -c Release -r win-x64 --se
 在下载、编译、分发或使用本项目前，请仔细阅读并确认遵守以下全部条款：
 
 1. **项目性质与非商业用途**
-   - 本项目由个人开发者 **i-han9** 出于技术学习与开源交流目的独立编写，聚焦 Windows 原生 WPF 渲染优化、内存管理与音频播放管线技术研究。
+   - PureTune 原版由个人开发者 **i-han9** 出于技术学习与开源交流目的独立编写，聚焦 Windows 原生 WPF 渲染优化、内存管理与音频播放管线技术研究。
    - 本项目为完全免费的开源软件，**不用于任何商业盈利目的**，不提供任何付费功能、广告或赞助解锁服务。
 
 2. **不托管、不存储、不分发任何版权内容**
@@ -134,6 +138,7 @@ dotnet publish CloudLitePlayer/CloudLitePlayer.csproj -c Release -r win-x64 --se
 
 ---
 
-## Author
+## 作者与贡献者
 
-- **i-han9**
+- 原作者：[i-han9](https://github.com/i-han9) · [PureTune 原项目](https://github.com/i-han9/PureTune)
+- 贡献者：**huaibot（[@huai-bot](https://github.com/huai-bot)）** · 音乐云盘与混合歌单
