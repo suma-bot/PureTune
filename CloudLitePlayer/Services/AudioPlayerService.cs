@@ -3,6 +3,8 @@ using CloudLitePlayer.Models;
 
 namespace CloudLitePlayer.Services;
 
+public readonly record struct EnqueueNextResult(int Added, bool ShouldStartPlayback, TrackItem? FirstTrack);
+
 /// <summary>
 /// 基于 BASS + BASSmix + BASSFLAC（BassGaplessEngine）的极低内存真·无缝连播播放服务：
 /// - 单一常开 48kHz 混音流，切歌不断流、不重开声卡，采样级 0.000ms 无缝拼接。
@@ -21,7 +23,10 @@ public class AudioPlayerService : IDisposable
     private readonly Dictionary<TrackItem, int> _referenceIndex = new(ReferenceEqualityComparer.Instance);
     private TrackItem? _markedTrack;
     public bool HasMixedSources { get; private set; }
+    public long QueueRevision { get; private set; }
     private int _currentIndex = -1;
+    private int _upNextCount;
+    private int? _plannedShuffleNextIndex;
 
     private int FindTrackIndex(TrackItem track) => _referenceIndex.TryGetValue(track, out var exact) ? exact
         : _queueIndex.TryGetValue(TrackKey.From(track), out var first) ? first : -1;
@@ -41,6 +46,21 @@ public class AudioPlayerService : IDisposable
         _referenceIndex.TryAdd(track, index);
         if (index > 0 && track.Source != _queue[0].Source) HasMixedSources = true;
         return index;
+    }
+
+    private void RebuildQueueIndices()
+    {
+        _queueIndex.Clear();
+        _referenceIndex.Clear();
+        HasMixedSources = false;
+        var firstSource = _queue.Count > 0 ? _queue[0].Source : MusicSource.Netease;
+        for (int i = 0; i < _queue.Count; i++)
+        {
+            var t = _queue[i];
+            _queueIndex.TryAdd(TrackKey.From(t), i);
+            _referenceIndex.TryAdd(t, i);
+            if (i > 0 && t.Source != firstSource) HasMixedSources = true;
+        }
     }
     private CancellationTokenSource? _fadeCts;
     private CancellationTokenSource? _playCts;
@@ -113,9 +133,13 @@ public class AudioPlayerService : IDisposable
             _dispatcher.BeginInvoke(() =>
             {
                 _prefetchTriggeredForTrackId = null;
+                _plannedShuffleNextIndex = null;
                 if (!_engine.HasLoadedTrack(TrackKey.From(nextTrack))) return;
+                int prevIndex = _currentIndex;
                 var idx = FindTrackIndex(nextTrack);
                 _currentIndex = idx >= 0 ? idx : AddQueueTrack(nextTrack);
+                if (_upNextCount > 0 && _currentIndex == prevIndex + 1) _upNextCount--;
+                else if (_currentIndex != prevIndex) _upNextCount = 0;
                 MarkTrack(_queue[_currentIndex]);
 
                 IsPlaying = true;
@@ -219,22 +243,108 @@ public class AudioPlayerService : IDisposable
         _queueIndex.Clear();
         _referenceIndex.Clear();
         HasMixedSources = false;
+        _upNextCount = 0;
+        _plannedShuffleNextIndex = null;
         foreach (var t in incoming) { t.IsPlaying = false; AddQueueTrack(t); }
         _currentIndex = FindTrackIndex(selected);
         if (_currentIndex < 0 && _queue.Count > 0)
             _currentIndex = 0;
+        QueueRevision++;
         _engine.ClearPreload();
         _prefetchTriggeredForTrackId = null;
     }
 
     public void AppendToQueue(IEnumerable<TrackItem> tracks)
     {
+        bool added = false;
         foreach (var t in tracks)
         {
             if (_queueIndex.ContainsKey(TrackKey.From(t))) continue;
             t.IsPlaying = false;
             AddQueueTrack(t);
+            added = true;
         }
+        if (added)
+        {
+            QueueRevision++;
+            _plannedShuffleNextIndex = null;
+            InvalidatePreload();
+        }
+    }
+
+    /// <summary>
+    /// Inserts one or more tracks immediately after the current track ("下一首播放").
+    /// Deduplicates by TrackKey in input order, moves existing queued copies instead of duplicating,
+    /// preserves paused state, and plays ahead of Shuffle/SingleLoop in O(Q + B).
+    /// </summary>
+    public EnqueueNextResult EnqueueNext(IReadOnlyList<TrackItem> tracks)
+    {
+        ArgumentNullException.ThrowIfNull(tracks);
+        if (tracks.Count == 0) return new(0, false, null);
+
+        var current = CurrentTrack;
+        TrackKey? currentKey = current != null ? TrackKey.From(current) : null;
+
+        // Deduplicate requested tracks in display order, skipping the currently playing track.
+        var batch = new List<TrackItem>(tracks.Count);
+        var batchKeys = new HashSet<TrackKey>();
+        foreach (var t in tracks)
+        {
+            if (t == null) continue;
+            var key = TrackKey.From(t);
+            if (currentKey.HasValue && key == currentKey.Value) continue;
+            if (batchKeys.Add(key)) batch.Add(t);
+        }
+
+        if (batch.Count == 0) return new(0, false, null);
+
+        // Empty queue / nothing selected: start playing the first requested track.
+        if (_queue.Count == 0 || _currentIndex < 0)
+        {
+            _queue = new List<TrackItem>(batch.Count);
+            foreach (var t in batch) { t.IsPlaying = false; _queue.Add(t); }
+            _currentIndex = 0;
+            _upNextCount = Math.Max(0, batch.Count - 1);
+            _plannedShuffleNextIndex = null;
+            RebuildQueueIndices();
+            QueueRevision++;
+            InvalidatePreload();
+            return new(batch.Count, true, batch[0]);
+        }
+
+        // Remove any existing occurrences of requested tracks from the queue in one pass,
+        // adjusting _currentIndex and _upNextCount accurately.
+        var rebuilt = new List<TrackItem>(_queue.Count + batch.Count);
+        int newCurrentIndex = _currentIndex;
+        int upNextEnd = Math.Min(_queue.Count - 1, _currentIndex + _upNextCount);
+        int removedBeforeCurrent = 0;
+        int removedInUpNext = 0;
+
+        for (int i = 0; i < _queue.Count; i++)
+        {
+            var item = _queue[i];
+            if (i != _currentIndex && batchKeys.Contains(TrackKey.From(item)))
+            {
+                if (i < _currentIndex) removedBeforeCurrent++;
+                else if (i <= upNextEnd) removedInUpNext++;
+                continue;
+            }
+            rebuilt.Add(item);
+        }
+
+        newCurrentIndex -= removedBeforeCurrent;
+        int insertAt = newCurrentIndex + 1;
+        foreach (var t in batch) t.IsPlaying = false;
+        rebuilt.InsertRange(insertAt, batch);
+
+        _queue = rebuilt;
+        _currentIndex = newCurrentIndex;
+        _upNextCount = Math.Max(0, _upNextCount - removedInUpNext) + batch.Count;
+        _plannedShuffleNextIndex = null;
+        RebuildQueueIndices();
+        QueueRevision++;
+        InvalidatePreload();
+        return new(batch.Count, false, batch[0]);
     }
 
     public void SetBackgroundMode(bool isMinimized, bool keepLyricTicks = false)
@@ -254,7 +364,13 @@ public class AudioPlayerService : IDisposable
         InvalidatePreloadRequestOnly();
         MarkTrack(null);
         var index = FindTrackIndex(track);
+        int prevIndex = _currentIndex;
         _currentIndex = index >= 0 ? index : AddQueueTrack(track);
+        if (_currentIndex != prevIndex)
+        {
+            _upNextCount = 0;
+            _plannedShuffleNextIndex = null;
+        }
     }
 
     private void InvalidatePreloadRequestOnly() => _preloadCts?.Cancel();
@@ -343,16 +459,34 @@ public class AudioPlayerService : IDisposable
         _ = FadeInAsync(milliseconds);
     }
 
+    private int PickShuffleNextIndex()
+    {
+        if (_queue.Count <= 1) return Math.Max(0, _currentIndex);
+        if (_plannedShuffleNextIndex is int planned && planned >= 0 && planned < _queue.Count && planned != _currentIndex)
+            return planned;
+        int next;
+        do { next = _rng.Next(_queue.Count); } while (next == _currentIndex);
+        _plannedShuffleNextIndex = next;
+        return next;
+    }
+
     public TrackItem? PeekNextTrack(int offset = 1)
     {
         if (_queue.Count == 0 || _currentIndex < 0)
             return null;
 
+        if (_upNextCount > 0 && offset >= 1 && offset <= _upNextCount && _currentIndex + offset < _queue.Count)
+            return _queue[_currentIndex + offset];
+
         if (Mode == PlayMode.SingleLoop)
             return CurrentTrack;
 
         if (Mode == PlayMode.Shuffle)
-            return _queue.Count > 1 ? _queue[(_currentIndex + offset) % _queue.Count] : CurrentTrack;
+        {
+            if (_queue.Count <= 1) return CurrentTrack;
+            if (offset == 1) return _queue[PickShuffleNextIndex()];
+            return _queue[(_currentIndex + offset) % _queue.Count];
+        }
 
         return _queue[(_currentIndex + offset) % _queue.Count];
     }
@@ -484,17 +618,26 @@ public class AudioPlayerService : IDisposable
         if (_queue.Count == 0)
             return null;
 
+        if (_upNextCount > 0 && _currentIndex >= 0 && _currentIndex + 1 < _queue.Count)
+        {
+            _upNextCount--;
+            _plannedShuffleNextIndex = null;
+            _currentIndex++;
+            return _queue[_currentIndex];
+        }
+
         if (!manual && Mode == PlayMode.SingleLoop && CurrentTrack != null)
             return CurrentTrack;
 
         if (Mode == PlayMode.Shuffle && _queue.Count > 1)
         {
-            int next;
-            do { next = _rng.Next(_queue.Count); } while (next == _currentIndex);
+            int next = PickShuffleNextIndex();
+            _plannedShuffleNextIndex = null;
             _currentIndex = next;
             return _queue[_currentIndex];
         }
 
+        _plannedShuffleNextIndex = null;
         _currentIndex = (_currentIndex + 1) % _queue.Count;
         return _queue[_currentIndex];
     }
@@ -503,6 +646,9 @@ public class AudioPlayerService : IDisposable
     {
         if (_queue.Count == 0)
             return null;
+
+        _upNextCount = 0;
+        _plannedShuffleNextIndex = null;
 
         if (Mode == PlayMode.Shuffle && _queue.Count > 1)
         {
@@ -524,8 +670,9 @@ public class AudioPlayerService : IDisposable
             PlayMode.SingleLoop => PlayMode.Shuffle,
             _ => PlayMode.Sequential
         };
-        _engine.ClearPreload();
-        _prefetchTriggeredForTrackId = null;
+        _plannedShuffleNextIndex = null;
+        QueueRevision++;
+        InvalidatePreload();
         return Mode;
     }
 

@@ -114,6 +114,138 @@
                                 <Trigger Property="IsPressed" Value="True">
                                     <Setter TargetName="Bd" Property="Opacity" Value="0.76"/>
                                 </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="Bd" Property="Opacity" Value="0.42"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Global Themed ContextMenu (Eliminates Aero2 #F1F1F1 icon gutter occlusion) -->
+            <Style TargetType="ContextMenu">
+                <Setter Property="Background" Value="{DynamicResource ThemeSettingsBgBrush}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource ThemeBorderBrush}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="Foreground" Value="{DynamicResource ThemeTextPrimary}"/>
+                <Setter Property="Padding" Value="5"/>
+                <Setter Property="HasDropShadow" Value="False"/>
+                <Setter Property="SnapsToDevicePixels" Value="True"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ContextMenu">
+                            <Border Margin="8"
+                                    CornerRadius="12"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    Padding="{TemplateBinding Padding}">
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#000000" BlurRadius="22" ShadowDepth="6" Opacity="0.34"/>
+                                </Border.Effect>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                              CanContentScroll="True" MaxHeight="{TemplateBinding MaxHeight}">
+                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                </ScrollViewer>
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Global Themed MenuItem (Flat, zero icon gutter, matches PureTune's 6 themes) -->
+            <Style TargetType="MenuItem">
+                <Setter Property="Foreground" Value="{DynamicResource ThemeTextPrimary}"/>
+                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="OverridesDefaultStyle" Value="True"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="MenuItem">
+                            <Border x:Name="Surface" Padding="12,7" CornerRadius="7" Background="Transparent" Margin="0,1">
+                                <TextBlock Text="{TemplateBinding Header}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsHighlighted" Value="True">
+                                    <Setter TargetName="Surface" Property="Background" Value="{DynamicResource ThemeHoverBrush}"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Foreground" Value="{DynamicResource ThemeTextSecondary}"/>
+                                    <Setter Property="FontSize" Value="11.5"/>
+                                    <Setter Property="Cursor" Value="Arrow"/>
+                                    <Setter TargetName="Surface" Property="Padding" Value="12,5,12,4"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Global Themed Menu Separator -->
+            <Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="Separator">
+                <Setter Property="Height" Value="1"/>
+                <Setter Property="Margin" Value="10,4"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Separator">
+                            <Border Height="1" Background="{DynamicResource ThemeBorderBrush}"/>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Global Themed ToolTip (Eliminates native light Windows ToolTip clashing with dark themes) -->
+            <Style TargetType="ToolTip">
+                <Setter Property="Background" Value="{DynamicResource ThemeSettingsBgBrush}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource ThemeBorderBrush}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="Foreground" Value="{DynamicResource ThemeTextPrimary}"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Padding" Value="10,6"/>
+                <Setter Property="HasDropShadow" Value="False"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToolTip">
+                            <Border Margin="4" CornerRadius="8"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    Padding="{TemplateBinding Padding}">
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#000000" BlurRadius="12" ShadowDepth="3" Opacity="0.26"/>
+                                </Border.Effect>
+                                <ContentPresenter/>
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Apple Music Style Circular Batch Selection Indicator -->
+            <Style x:Key="BatchCheckCircleStyle" TargetType="CheckBox">
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="VerticalAlignment" Value="Center"/>
+                <Setter Property="HorizontalAlignment" Value="Center"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="CheckBox">
+                            <Border x:Name="Circle" Width="18" Height="18" CornerRadius="9"
+                                    Background="Transparent" BorderBrush="{DynamicResource ThemeTextSecondary}" BorderThickness="1.6">
+                                <Path x:Name="CheckMark" Data="M 4.5,9.2 L 7.6,12.2 L 13.5,5.8"
+                                      Stroke="White" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                      Visibility="Collapsed"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource ThemeAccentBrush}"/>
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="Circle" Property="Background" Value="{DynamicResource ThemeAccentBrush}"/>
+                                    <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource ThemeAccentBrush}"/>
+                                    <Setter TargetName="CheckMark" Property="Visibility" Value="Visible"/>
+                                </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Setter.Value>
@@ -280,14 +412,8 @@
                 </Setter>
             </Style>
 
-            <!-- macOS / Apple Music Ultra-Thin Expanding Pill ScrollBar (Zero Ugly Track Rail) -->
+            <!-- macOS / Apple Music Ultra-Thin Expanding Pill ScrollBar (Vertical + Horizontal) -->
             <Style TargetType="ScrollBar">
-                <Style.Triggers>
-                    <Trigger Property="Orientation" Value="Horizontal">
-                        <Setter Property="Width" Value="Auto"/>
-                        <Setter Property="Height" Value="6"/>
-                    </Trigger>
-                </Style.Triggers>
                 <Setter Property="Width" Value="7"/>
                 <Setter Property="Background" Value="Transparent"/>
                 <Setter Property="Template">
@@ -301,19 +427,19 @@
                                                 <ControlTemplate TargetType="Thumb">
                                                     <Border Background="Transparent">
                                                         <Border x:Name="ThumbBar" Width="3.2" HorizontalAlignment="Right" Margin="0,2,1.5,2"
-                                                                CornerRadius="2" Background="{DynamicResource ThemeScrollThumbBrush}" Opacity="0.34"/>
+                                                                CornerRadius="2" Background="{DynamicResource ThemeScrollThumbBrush}" Opacity="0.55"/>
                                                     </Border>
                                                     <ControlTemplate.Triggers>
                                                         <Trigger Property="IsMouseOver" Value="True">
                                                             <Setter TargetName="ThumbBar" Property="Width" Value="5.2"/>
                                                             <Setter TargetName="ThumbBar" Property="CornerRadius" Value="2.6"/>
-                                                            <Setter TargetName="ThumbBar" Property="Opacity" Value="0.78"/>
+                                                            <Setter TargetName="ThumbBar" Property="Opacity" Value="0.85"/>
                                                             <Setter TargetName="ThumbBar" Property="Background" Value="{DynamicResource ThemeScrollThumbHoverBrush}"/>
                                                         </Trigger>
                                                         <Trigger Property="IsDragging" Value="True">
                                                             <Setter TargetName="ThumbBar" Property="Width" Value="5.5"/>
                                                             <Setter TargetName="ThumbBar" Property="CornerRadius" Value="2.8"/>
-                                                            <Setter TargetName="ThumbBar" Property="Opacity" Value="0.95"/>
+                                                            <Setter TargetName="ThumbBar" Property="Opacity" Value="0.98"/>
                                                             <Setter TargetName="ThumbBar" Property="Background" Value="{DynamicResource ThemeScrollThumbHoverBrush}"/>
                                                         </Trigger>
                                                     </ControlTemplate.Triggers>
@@ -326,6 +452,48 @@
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
+                <Style.Triggers>
+                    <Trigger Property="Orientation" Value="Horizontal">
+                        <Setter Property="Width" Value="Auto"/>
+                        <Setter Property="Height" Value="7"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ScrollBar">
+                                    <Grid Background="Transparent" Margin="4,0">
+                                        <Track x:Name="PART_Track" IsDirectionReversed="False">
+                                            <Track.Thumb>
+                                                <Thumb>
+                                                    <Thumb.Template>
+                                                        <ControlTemplate TargetType="Thumb">
+                                                            <Border Background="Transparent">
+                                                                <Border x:Name="ThumbBar" Height="3.2" VerticalAlignment="Bottom" Margin="2,0,2,1.5"
+                                                                        CornerRadius="2" Background="{DynamicResource ThemeScrollThumbBrush}" Opacity="0.55"/>
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                    <Setter TargetName="ThumbBar" Property="Height" Value="5.2"/>
+                                                                    <Setter TargetName="ThumbBar" Property="CornerRadius" Value="2.6"/>
+                                                                    <Setter TargetName="ThumbBar" Property="Opacity" Value="0.85"/>
+                                                                    <Setter TargetName="ThumbBar" Property="Background" Value="{DynamicResource ThemeScrollThumbHoverBrush}"/>
+                                                                </Trigger>
+                                                                <Trigger Property="IsDragging" Value="True">
+                                                                    <Setter TargetName="ThumbBar" Property="Height" Value="5.5"/>
+                                                                    <Setter TargetName="ThumbBar" Property="CornerRadius" Value="2.8"/>
+                                                                    <Setter TargetName="ThumbBar" Property="Opacity" Value="0.98"/>
+                                                                    <Setter TargetName="ThumbBar" Property="Background" Value="{DynamicResource ThemeScrollThumbHoverBrush}"/>
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </Thumb.Template>
+                                                </Thumb>
+                                            </Track.Thumb>
+                                        </Track>
+                                    </Grid>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Trigger>
+                </Style.Triggers>
             </Style>
         </ResourceDictionary>
     </Application.Resources>

@@ -7,6 +7,7 @@ using CloudLitePlayer.Models;
 namespace CloudLitePlayer.Services;
 
 public sealed record MixedPlaylist(Guid Id, string Name, IReadOnlyList<TrackItem> Tracks);
+public sealed record MixedPlaylistSummary(Guid Id, string Name, int TrackCount);
 
 /// <summary>
 /// Local, account-independent playlists. Reads never repair or replace data. Each mutation
@@ -33,21 +34,31 @@ public sealed class MixedPlaylistStore
 
     public IReadOnlyList<MixedPlaylist> List() => Read();
 
+    /// <summary>Fast metadata-only list for menus; avoids materializing all TrackItem/ArtistRef objects.</summary>
+    public IReadOnlyList<MixedPlaylistSummary> ListSummaries() => Load().Playlists
+        .Select(p => new MixedPlaylistSummary(p.Id, p.Name, p.Tracks.Count))
+        .ToList().AsReadOnly();
+
     public IReadOnlyList<MixedPlaylist> Read() => Load().Playlists
         .Select(p => new MixedPlaylist(p.Id, p.Name,
             Array.AsReadOnly(p.Tracks.Select(ToTrack).ToArray())))
         .ToList().AsReadOnly();
 
     /// <summary>Creation and optional first song are saved together, or neither is saved.</summary>
-    public Guid Create(string name, TrackItem? firstTrack = null)
+    public Guid Create(string name, TrackItem? firstTrack = null) =>
+        Create(name, firstTrack is null ? Array.Empty<TrackItem>() : [firstTrack]);
+
+    /// <summary>Atomic creation with zero or more initial songs (deduplicated in input order).</summary>
+    public Guid Create(string name, IEnumerable<TrackItem> initialTracks)
     {
         name = ValidateName(name);
-        var song = firstTrack is null ? null : FromTrack(firstTrack);
+        ArgumentNullException.ThrowIfNull(initialTracks);
+        var songs = PrepareUniqueSongs(initialTracks);
         return Change(document =>
         {
             EnsureUniqueName(document, name);
             var playlist = new StoredPlaylist { Id = Guid.NewGuid(), Name = name };
-            if (song is not null) playlist.Tracks.Add(song);
+            playlist.Tracks.AddRange(songs);
             document.Playlists.Add(playlist);
             return (playlist.Id, true);
         });
@@ -72,30 +83,77 @@ public sealed class MixedPlaylistStore
         return (true, true);
     });
 
-    public bool AddTrack(Guid id, TrackItem track)
+    public bool AddTrack(Guid id, TrackItem track) => AddTracks(id, [track]).Added > 0;
+
+    /// <summary>
+    /// Validates all tracks upfront, then appends unique new tracks in a single lock + atomic commit.
+    /// Zero disk writes when all tracks are already present.
+    /// </summary>
+    public (int Added, int Skipped) AddTracks(Guid id, IEnumerable<TrackItem> tracks)
     {
-        var song = FromTrack(track);
-        var key = Key(song);
+        ArgumentNullException.ThrowIfNull(tracks);
+        var prepared = PrepareSongsWithCount(tracks, out int inputCount);
+        if (inputCount == 0) return (0, 0);
         return Change(document =>
         {
             var playlist = Find(document, id);
-            if (playlist.Tracks.Any(t => Key(t) == key)) return (false, false);
-            playlist.Tracks.Add(song);
-            return (true, true);
+            var existing = new HashSet<TrackKey>(playlist.Tracks.Count);
+            foreach (var t in playlist.Tracks) existing.Add(Key(t));
+            int added = 0;
+            foreach (var (song, key) in prepared)
+            {
+                if (existing.Add(key))
+                {
+                    playlist.Tracks.Add(song);
+                    added++;
+                }
+            }
+            return ((added, inputCount - added), added > 0);
         });
     }
 
-    public bool RemoveTrack(Guid id, TrackItem track)
+    public bool RemoveTrack(Guid id, TrackItem track) => RemoveTracks(id, [track]) > 0;
+
+    /// <summary>Removes all matching tracks in a single lock + atomic commit. Zero writes on no-op.</summary>
+    public int RemoveTracks(Guid id, IEnumerable<TrackItem> tracks)
     {
-        var key = Key(FromTrack(track));
+        ArgumentNullException.ThrowIfNull(tracks);
+        var removeKeys = new HashSet<TrackKey>();
+        foreach (var track in tracks) removeKeys.Add(Key(FromTrack(track)));
+        if (removeKeys.Count == 0) return 0;
         return Change(document =>
         {
             var playlist = Find(document, id);
-            var index = playlist.Tracks.FindIndex(t => Key(t) == key);
-            if (index < 0) return (false, false);
-            playlist.Tracks.RemoveAt(index);
-            return (true, true);
+            int removed = playlist.Tracks.RemoveAll(t => removeKeys.Contains(Key(t)));
+            return (removed, removed > 0);
         });
+    }
+
+    private static List<StoredTrack> PrepareUniqueSongs(IEnumerable<TrackItem> tracks)
+    {
+        var seen = new HashSet<TrackKey>();
+        var list = new List<StoredTrack>();
+        foreach (var track in tracks)
+        {
+            var song = FromTrack(track);
+            if (seen.Add(Key(song))) list.Add(song);
+        }
+        return list;
+    }
+
+    private static List<(StoredTrack Song, TrackKey Key)> PrepareSongsWithCount(IEnumerable<TrackItem> tracks, out int inputCount)
+    {
+        var seen = new HashSet<TrackKey>();
+        var list = new List<(StoredTrack, TrackKey)>();
+        inputCount = 0;
+        foreach (var track in tracks)
+        {
+            inputCount++;
+            var song = FromTrack(track);
+            var key = Key(song);
+            if (seen.Add(key)) list.Add((song, key));
+        }
+        return list;
     }
 
     private T Change<T>(Func<StoredDocument, (T Result, bool Changed)> change)

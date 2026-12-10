@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Input;
 
 namespace CloudLitePlayer.Views;
 
@@ -10,6 +11,7 @@ public partial class LibraryDialog : Window
         InitializeComponent();
         Owner = owner;
         Title = title;
+        HeaderTitle.Text = title;
         Prompt.Text = prompt;
         Accept.Content = action;
         if (name is null)
@@ -29,4 +31,9 @@ public partial class LibraryDialog : Window
 
     public string PlaylistName => NameBox.Text.Trim();
     private void Accept_Click(object sender, RoutedEventArgs e) => DialogResult = true;
+
+    private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ButtonState == MouseButtonState.Pressed) DragMove();
+    }
 }

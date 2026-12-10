@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using CloudLitePlayer.Models;
@@ -6,14 +7,19 @@ namespace CloudLitePlayer.Services;
 
 /// <summary>
 /// Extracts a rich, dark-friendly Apple Music-like ambient color palette from album artwork.
-/// Operates on downsampled bitmaps so it takes less than 2ms and minimal memory.
+/// Operates on downsampled bitmaps and caches results by frozen BitmapSource identity.
 /// </summary>
 public static class ColorExtractor
 {
+    private static readonly ConditionalWeakTable<BitmapSource, AmbientPalette> PaletteCache = new();
+
     public static AmbientPalette Extract(BitmapSource? source)
     {
         if (source == null)
             return new AmbientPalette();
+
+        if (source.IsFrozen && PaletteCache.TryGetValue(source, out var cached))
+            return cached;
 
         try
         {
@@ -111,13 +117,16 @@ public static class ColorExtractor
                 (byte)Math.Clamp(primary.G * 0.22 + 8, 8, 36),
                 (byte)Math.Clamp(primary.B * 0.22 + 12, 10, 42));
 
-            return new AmbientPalette
+            var palette = new AmbientPalette
             {
                 Primary = primary,
                 Secondary = secondary,
                 Accent = accent,
                 DeepBase = deepBase
             };
+            if (source.IsFrozen)
+                PaletteCache.AddOrUpdate(source, palette);
+            return palette;
         }
         catch
         {

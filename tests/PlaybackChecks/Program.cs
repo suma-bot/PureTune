@@ -146,5 +146,31 @@ internal static class Program
         Check(ended.Wait(5000)&&endedTrack==qq,"end-without-next reports actual final source track");
         int failures=0;engine.PlaybackFailed+=(_,_,_)=>failures++;
         Check(!await engine.PlayAsync(ne,"fail",true,null,true,default)&&failures==1,"real stream-open failure remains observable for same-source compatibility");
+
+        // Pause during slow native open must attach paused instead of starting audible playback.
+        using var pauseEnter=new ManualResetEventSlim();using var pauseRelease=new ManualResetEventSlim();
+        Bass.Gates["pause-during-open"]=(pauseEnter,pauseRelease);
+        var openTask=engine.PlayAsync(ne,"pause-during-open",true,null,true,default);
+        Check(pauseEnter.Wait(5000),"pause-during-open reaches blocked native open");
+        engine.Pause();
+        pauseRelease.Set();
+        Check(await openTask&&!engine.IsPlaying,"pause during slow native open attaches stream paused");
+
+        // EnqueueNext ("下一首播放") & Shuffle/Gapless consistency
+        using var player=new AudioPlayerService();
+        var tA=Ne(1);var tB=Ne(2);var tC=Ne(3);var tD=Ne(4);var tX=Qq(9,"mid-x");
+        var emptyRes=player.EnqueueNext([tA,tB,tA]);
+        Check(emptyRes.Added==2&&emptyRes.ShouldStartPlayback&&emptyRes.FirstTrack==tA&&player.Queue.Count==2,"EnqueueNext on empty queue deduplicates and requests immediate start");
+        player.SetQueueAndSelect([tA,tB,tC,tD],tA);
+        long revBefore=player.QueueRevision;
+        var batchRes=player.EnqueueNext([tC,tX,tC,tA]);
+        Check(batchRes.Added==2&&!batchRes.ShouldStartPlayback&&player.QueueRevision>revBefore,"EnqueueNext skips current, deduplicates, bumps QueueRevision");
+        Check(player.Queue.SequenceEqual([tA,tC,tX,tB,tD])&&player.CurrentTrack==tA,"EnqueueNext moves existing track and inserts batch immediately after current");
+        player.Mode=PlayMode.SingleLoop;
+        Check(player.PeekNextTrack(1)==tC&&player.GetNextTrack(manual:false)==tC,"EnqueueNext takes priority over SingleLoop");
+        player.Mode=PlayMode.Shuffle;
+        Check(player.PeekNextTrack(1)==tX&&player.GetNextTrack(manual:false)==tX,"EnqueueNext takes priority over Shuffle");
+        var peekedShuffle=player.PeekNextTrack(1);
+        Check(peekedShuffle!=null&&player.GetNextTrack(manual:false)==peekedShuffle,"Shuffle PeekNextTrack and GetNextTrack agree on exact same next song");
     }
 }

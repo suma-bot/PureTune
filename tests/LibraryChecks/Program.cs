@@ -219,6 +219,40 @@ try
     processA.WaitForExit(); processB.WaitForExit();
     Check(processA.ExitCode == 0 && processB.ExitCode == 0, "independent process writers complete");
     Check(new MixedPlaylistStore(parallelPath).Read().Count == 55, "cross-process writes retain every playlist");
+
+    // Batch operations & summaries
+    var batchPath = Path.Combine(root, "batch.json");
+    var batchStore = new MixedPlaylistStore(batchPath);
+    var batchId = batchStore.Create("批量歌单", [Song(1), Song(2), Song(1), Song(3)]);
+    var afterCreate = batchStore.Read().Single(p => p.Id == batchId);
+    Check(afterCreate.Tracks.Select(t => t.Id).SequenceEqual([1, 2, 3]), "batch Create deduplicates preserving input order");
+    var (added1, skipped1) = batchStore.AddTracks(batchId, [Song(2), Song(4), Song(5), Song(4)]);
+    Check(added1 == 2 && skipped1 == 2, "AddTracks reports exact added and skipped counts");
+    Check(batchStore.Read().Single(p => p.Id == batchId).Tracks.Select(t => t.Id).SequenceEqual([1, 2, 3, 4, 5]), "AddTracks preserves order");
+    var mtimeBeforeNoop = File.GetLastWriteTimeUtc(batchPath);
+    Thread.Sleep(25);
+    var (addedNoop, skippedNoop) = batchStore.AddTracks(batchId, [Song(1), Song(3)]);
+    Check(addedNoop == 0 && skippedNoop == 2 && File.GetLastWriteTimeUtc(batchPath) == mtimeBeforeNoop, "AddTracks performs zero disk writes on duplicate no-op");
+    var removedCount = batchStore.RemoveTracks(batchId, [Song(2), Song(4), Song(999)]);
+    Check(removedCount == 2 && batchStore.Read().Single(p => p.Id == batchId).Tracks.Select(t => t.Id).SequenceEqual([1, 3, 5]), "RemoveTracks removes matching keys atomically");
+    var summaries = batchStore.ListSummaries();
+    Check(summaries.Count == 1 && summaries[0].Id == batchId && summaries[0].Name == "批量歌单" && summaries[0].TrackCount == 3, "ListSummaries matches persisted metadata");
+
+    // Benchmark: 100 tracks via 1 batch AddTracks vs 100 sequential AddTrack calls
+    var benchTracks = Enumerable.Range(1000, 100).Select(i => Song(i)).ToList();
+    var singleBenchStore = new MixedPlaylistStore(Path.Combine(root, "bench-single.json"));
+    var singleBenchId = singleBenchStore.Create("single-bench");
+    var swSingle = System.Diagnostics.Stopwatch.StartNew();
+    foreach (var t in benchTracks) singleBenchStore.AddTrack(singleBenchId, t);
+    swSingle.Stop();
+    var batchBenchStore = new MixedPlaylistStore(Path.Combine(root, "bench-batch.json"));
+    var batchBenchId = batchBenchStore.Create("batch-bench");
+    var swBatch = System.Diagnostics.Stopwatch.StartNew();
+    batchBenchStore.AddTracks(batchBenchId, benchTracks);
+    swBatch.Stop();
+    double batchRatio = swSingle.Elapsed.TotalMilliseconds / Math.Max(0.01, swBatch.Elapsed.TotalMilliseconds);
+    Console.WriteLine($"BENCH mixed-store 100-track import | sequentialAddTrack={swSingle.Elapsed.TotalMilliseconds:F2}ms batchAddTracks={swBatch.Elapsed.TotalMilliseconds:F2}ms ratio={batchRatio:F1}x");
+
     Console.WriteLine($"LibraryChecks passed: {checks} checks; all data isolated in a temporary directory.");
 }
 finally

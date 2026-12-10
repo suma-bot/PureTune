@@ -942,8 +942,11 @@ public partial class MainWindow : Window
             _lastTotalTimeText = durText;
         }
 
-        _ = LoadArtworkAndAmbientAsync(lastTrack, CancellationToken.None);
-        _ = LoadLyricsAsync(lastTrack, CancellationToken.None);
+        _playTrackCts?.Cancel();
+        _playTrackCts?.Dispose();
+        var restoreCts = _playTrackCts = new CancellationTokenSource();
+        _ = LoadArtworkAndAmbientAsync(lastTrack, restoreCts.Token);
+        _ = LoadLyricsAsync(lastTrack, restoreCts.Token);
     }
 
     private void RenderUserHeader(UserProfile user)
@@ -1361,10 +1364,12 @@ public partial class MainWindow : Window
             return;
 
         _isFetchingRoamBatch = true;
+        var roamRevision = _player.QueueRevision;
+        var roamSource = _player.CurrentTrack?.Source ?? _activeSource;
         try
         {
-            var more = await GetMoreRoamTracksAsync();
-            if (more.Count > 0)
+            var more = await GetMoreRoamTracksAsync(roamSource);
+            if (more.Count > 0 && _isRoamingMode && _player.QueueRevision == roamRevision)
             {
                 SyncLikedFlags(more);
                 _player.AppendToQueue(more);
@@ -1380,10 +1385,10 @@ public partial class MainWindow : Window
     /// <summary>QQ 漫游的翻页游标（雷达接口每页 10 首）。</summary>
     private int _qqRoamPage = 1;
 
-    /// <summary>按当前音源取下一批漫游歌曲。</summary>
-    private async Task<List<TrackItem>> GetMoreRoamTracksAsync()
+    /// <summary>按当前漫游音源取下一批漫游歌曲。</summary>
+    private async Task<List<TrackItem>> GetMoreRoamTracksAsync(MusicSource source)
     {
-        if (_activeSource == MusicSource.QQ)
+        if (source == MusicSource.QQ)
         {
             _qqRoamPage++;
             var songs = await _qq.GetRadarSongsAsync(_qqRoamPage);
@@ -1543,7 +1548,7 @@ public partial class MainWindow : Window
 
     private async void UserPlaylistsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (UserPlaylistsList.SelectedItem is not PlaylistItem pl)
+        if (IsPlaylistBatchMode || UserPlaylistsList.SelectedItem is not PlaylistItem pl)
             return;
         await OpenPlaylistAsync(pl);
     }
@@ -1664,10 +1669,6 @@ public partial class MainWindow : Window
             {
                 ReplaceCurrentTracks(tracks, animateReveal: !hasCache);
                 ViewSubtitleText.Text = $"共 {tracks.Count} 首歌曲";
-            }
-            else if (!hasCache)
-            {
-                EndTrackListSkeleton(animateReveal: false);
             }
         }
         catch (Exception ex)
@@ -2999,7 +3000,8 @@ public partial class MainWindow : Window
 
         SidebarLoadingLabel.Text = label;
 
-        // 现有侧边栏歌单柔和下沉淡出
+        // 现有侧边栏歌单柔和下沉淡出并禁止点击穿透
+        SidebarLibraryScroll.IsHitTestVisible = false;
         SidebarLibraryScroll.BeginAnimation(OpacityProperty,
             new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(120)) { EasingFunction = SharedEaseOutCubic });
         SidebarLibraryTranslate.BeginAnimation(TranslateTransform.YProperty,
@@ -3041,6 +3043,7 @@ public partial class MainWindow : Window
             new DoubleAnimation(-6.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = SharedEaseOutCubic });
 
         // 真实歌单列表以苹果级 Quartic 阻尼曲线丝滑上浮显现
+        SidebarLibraryScroll.IsHitTestVisible = true;
         if (animateReveal)
         {
             SidebarLibraryScroll.ScrollToTop();
@@ -3328,6 +3331,7 @@ public partial class MainWindow : Window
 
     private void ShowTrackView(string title, string subtitle, string? heroCoverUrl = null)
     {
+        ExitTrackBatchMode();
         DiscoverView.Visibility = Visibility.Collapsed;
         ArtistProfileView.Visibility = Visibility.Collapsed;
         ReleaseHiddenArtistVisuals();
@@ -3336,12 +3340,15 @@ public partial class MainWindow : Window
         TrackHeaderPanel.Visibility = Visibility.Visible;
         TrackListView.Visibility = Visibility.Visible;
         HeroActionRow.Visibility = Visibility.Visible;
+        AddViewToMixBtn.Visibility = VisibleIf(!IsMixedView);
         PlaylistFilterBorder.Visibility = Visibility.Visible;
         ViewTitleText.Text = title;
         ViewSubtitleText.Text = subtitle;
         // Drop delayed input and stale rows before the next page can be played.
         _filterCts?.Cancel();
         _allTracksInView = _currentTracks = [];
+        _viewTrackIndex.Clear();
+        _highlightedViewKey = null;
         TracksListBox.ItemsSource = _currentTracks;
         _suppressFilterRebuild = true;
         PlaylistFilterBox.Text = string.Empty;
@@ -3397,11 +3404,28 @@ public partial class MainWindow : Window
                 : _likedSongIds.Contains(t.Id);
     }
 
+    private readonly Dictionary<TrackKey, List<TrackItem>> _viewTrackIndex = [];
+    private TrackKey? _highlightedViewKey;
+
+    private void IndexViewTracks(IEnumerable<TrackItem> tracks)
+    {
+        foreach (var t in tracks)
+        {
+            var key = TrackKey.From(t);
+            if (!_viewTrackIndex.TryGetValue(key, out var list))
+                _viewTrackIndex[key] = list = new List<TrackItem>(1);
+            list.Add(t);
+        }
+    }
+
     private void ReplaceCurrentTracks(List<TrackItem> tracks, bool animateReveal = false)
     {
         SyncLikedFlags(tracks);
         SyncPlayingFlags(tracks);
         _allTracksInView = tracks;
+        _viewTrackIndex.Clear();
+        IndexViewTracks(tracks);
+        _highlightedViewKey = _player.CurrentTrack is { } cur ? TrackKey.From(cur) : null;
         ApplyPlaylistFilter(PlaylistFilterBox.Text);
         ResetTracksScrollToTop();
         EndTrackListSkeleton(animateReveal: animateReveal);
@@ -3462,6 +3486,11 @@ public partial class MainWindow : Window
         PlaylistFilterBox.Focus();
     }
 
+    private static bool MatchesFilter(TrackItem t, string kw) =>
+        t.Name.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
+        t.Artists.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
+        t.Album.Contains(kw, StringComparison.OrdinalIgnoreCase);
+
     private void ApplyPlaylistFilter(string? keyword)
     {
         var kw = keyword?.Trim();
@@ -3474,20 +3503,14 @@ public partial class MainWindow : Window
         {
             visible = new List<TrackItem>(Math.Min(_allTracksInView.Count, 256));
             foreach (var t in _allTracksInView)
-            {
-                if (t.Name.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
-                    t.Artists.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
-                    t.Album.Contains(kw, StringComparison.OrdinalIgnoreCase))
-                {
-                    visible.Add(t);
-                }
-            }
+                if (MatchesFilter(t, kw)) visible.Add(t);
         }
 
         _currentTracks = visible;
         // 一次 Reset，而不是 Clear+Add 上千次
         TracksListBox.ItemsSource = visible;
         TrackPlaybackButtons.IsEnabled = visible.Count != 0;
+        if (IsTrackBatchMode) UpdateTrackBatchBar();
         if (_allTracksInView.Count > 0 && (IsMixedView || _activeViewKey == CloudViewKey)) SetLibraryNotice(null);
     }
 
@@ -3497,6 +3520,7 @@ public partial class MainWindow : Window
 
     private async void TracksListBox_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
+        if (IsTrackBatchMode) return;
         if (TracksListBox.SelectedItem is TrackItem track)
         {
             _isRoamingMode = false;
@@ -3522,15 +3546,17 @@ public partial class MainWindow : Window
     private async void RowLikeBtn_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        if (sender is not FrameworkElement fe || fe.Tag is not TrackItem track)
-            return;
+        if (sender is FrameworkElement { Tag: TrackItem track })
+            await ToggleTrackLikeWithSyncAsync(track, syncViewList: false);
+    }
 
+    private async Task ToggleTrackLikeWithSyncAsync(TrackItem track, bool syncViewList)
+    {
         if (track.Source == MusicSource.Netease && !_api.CurrentUser.IsLoggedIn)
         {
             ShowToast("请先扫码登录网易云后再收藏歌曲");
             return;
         }
-
         if (track.Source == MusicSource.QQ && !_qq.HasCookie)
         {
             ShowToast("请先扫码登录 QQ 音乐");
@@ -3540,19 +3566,16 @@ public partial class MainWindow : Window
         var likeKey = TrackKey.From(track);
         var likeAccount = AccountEpoch(track.Source);
         if (!_likesInFlight.Add(likeKey)) return;
+
         bool targetLike = !track.IsLiked;
-        track.IsLiked = targetLike;
-        if (track.Source == MusicSource.Netease)
-        {
-            if (targetLike) _likedSongIds.Add(track.Id);
-            else _likedSongIds.Remove(track.Id);
-        }
+        ApplyLocalLikeState(track, targetLike, syncViewList);
 
         bool ok;
         try { ok = await ToggleTrackLikeAsync(track, targetLike); }
         catch { ok = false; }
         _likesInFlight.Remove(likeKey);
         if (likeAccount != AccountEpoch(track.Source)) return;
+
         if (ok)
         {
             if (track.Source == MusicSource.Netease)
@@ -3561,15 +3584,24 @@ public partial class MainWindow : Window
         }
         else
         {
-            // Revert on failure
-            track.IsLiked = !targetLike;
-            if (track.Source == MusicSource.Netease)
-            {
-                if (!targetLike) _likedSongIds.Add(track.Id);
-                else _likedSongIds.Remove(track.Id);
-            }
-            UpdateBigLikeVisual(_player.CurrentTrack);
+            ApplyLocalLikeState(track, !targetLike, syncViewList);
             ShowToast("收藏状态同步失败，请稍后重试");
+        }
+    }
+
+    private void ApplyLocalLikeState(TrackItem track, bool liked, bool syncViewList)
+    {
+        track.IsLiked = liked;
+        if (track.Source == MusicSource.Netease)
+        {
+            if (liked) _likedSongIds.Add(track.Id);
+            else _likedSongIds.Remove(track.Id);
+            if (syncViewList) SyncLikedFlags(_allTracksInView);
+        }
+        if (_player.CurrentTrack is { } cur && TrackKey.From(cur) == TrackKey.From(track))
+        {
+            cur.IsLiked = liked;
+            UpdateBigLikeVisual(cur);
         }
     }
 
@@ -3657,57 +3689,8 @@ public partial class MainWindow : Window
 
     private async void BigLikeBtn_Click(object sender, RoutedEventArgs e)
     {
-        var track = _player.CurrentTrack;
-        if (track == null) return;
-
-        if (track.Source == MusicSource.Netease && !_api.CurrentUser.IsLoggedIn)
-        {
-            ShowToast("请先扫码登录网易云后再收藏歌曲");
-            return;
-        }
-
-        if (track.Source == MusicSource.QQ && !_qq.HasCookie)
-        {
-            ShowToast("请先扫码登录 QQ 音乐");
-            return;
-        }
-
-        var likeKey = TrackKey.From(track);
-        var likeAccount = AccountEpoch(track.Source);
-        if (!_likesInFlight.Add(likeKey)) return;
-        bool targetLike = !track.IsLiked;
-        track.IsLiked = targetLike;
-        if (track.Source == MusicSource.Netease)
-        {
-            if (targetLike) _likedSongIds.Add(track.Id);
-            else _likedSongIds.Remove(track.Id);
-            SyncLikedFlags(_allTracksInView);
-        }
-        UpdateBigLikeVisual(track);
-
-        bool ok;
-        try { ok = await ToggleTrackLikeAsync(track, targetLike); }
-        catch { ok = false; }
-        _likesInFlight.Remove(likeKey);
-        if (likeAccount != AccountEpoch(track.Source)) return;
-        if (ok)
-        {
-            if (track.Source == MusicSource.Netease)
-                ApplyLikedPlaylistMetadataUpdate(track, targetLike);
-            ShowToast(targetLike ? $"已喜欢《{track.Name}》" : $"已取消喜欢《{track.Name}》");
-        }
-        else
-        {
-            track.IsLiked = !targetLike;
-            if (track.Source == MusicSource.Netease)
-            {
-                if (!targetLike) _likedSongIds.Add(track.Id);
-                else _likedSongIds.Remove(track.Id);
-                SyncLikedFlags(_allTracksInView);
-            }
-            UpdateBigLikeVisual(_player.CurrentTrack);
-            ShowToast("收藏状态同步失败，请稍后重试");
-        }
+        if (_player.CurrentTrack is { } track)
+            await ToggleTrackLikeWithSyncAsync(track, syncViewList: true);
     }
 
     private void UpdateBigLikeVisual(TrackItem? track)
@@ -3925,6 +3908,7 @@ public partial class MainWindow : Window
     private async Task PrefetchNextTrackWithSkipAsync(TrackItem initialNext)
     {
         var epoch = _playbackEpoch;
+        var queueRev = _player.QueueRevision;
         var current = _player.CurrentTrack is { } playing ? TrackKey.From(playing) : (TrackKey?)null;
         try
         {
@@ -3932,12 +3916,13 @@ public partial class MainWindow : Window
             for (int offset = 1; offset <= 3; offset++)
             {
                 var candidate = offset == 1 ? initialNext : _player.PeekNextTrack(offset);
-                if (candidate == null || epoch != _playbackEpoch) return;
+                if (candidate == null || epoch != _playbackEpoch || queueRev != _player.QueueRevision) return;
                 if (_player.HasPreloadedTrack(candidate)) return;
                 var quality = GetPreferredQuality(candidate.Source);
                 var account = AccountEpoch(candidate.Source);
                 var (url, actualQ, _) = await ResolvePlayUrlAsync(candidate, quality, cts.Token);
-                if (epoch != _playbackEpoch || account != AccountEpoch(candidate.Source) || _player.CurrentTrack is not { } now || TrackKey.From(now) != current) return;
+                if (epoch != _playbackEpoch || queueRev != _player.QueueRevision || account != AccountEpoch(candidate.Source)
+                    || _player.CurrentTrack is not { } now || TrackKey.From(now) != current) return;
                 if (!string.IsNullOrEmpty(url))
                 {
                     _prefetchedUrl = (TrackKey.From(candidate), quality, url, actualQ, DateTime.UtcNow, account);
@@ -4235,10 +4220,12 @@ public partial class MainWindow : Window
 
     private async Task LoadLyricsAsync(TrackItem track, CancellationToken ct)
     {
+        var targetKey = TrackKey.From(track);
         var lines = track.Source == MusicSource.QQ
             ? await _qq.GetLyricsAsync(track.ExternalId, track.Id < 0 ? -track.Id : 0, ct)
             : await _api.GetLyricsAsync(track.Id, ct);
         if (ct.IsCancellationRequested) return;
+        if (_player.CurrentTrack is { } cur && TrackKey.From(cur) != targetKey) return;
 
         _lyricsReleased = false;
         foreach (var line in lines)
@@ -4316,12 +4303,23 @@ public partial class MainWindow : Window
             t.IsPlaying = currentKey.HasValue && TrackKey.From(t) == currentKey;
     }
 
+    /// <summary>O(1) playing-row highlight transition using _viewTrackIndex instead of scanning all tracks.</summary>
+    private void UpdateViewPlayingHighlight(TrackKey nextKey)
+    {
+        if (_highlightedViewKey is { } prev && _viewTrackIndex.TryGetValue(prev, out var prevRows))
+            foreach (var r in prevRows) r.IsPlaying = false;
+        if (_viewTrackIndex.TryGetValue(nextKey, out var nextRows))
+            foreach (var r in nextRows) r.IsPlaying = true;
+        _highlightedViewKey = nextKey;
+    }
+
     private void OnTrackChanged(TrackItem track)
     {
-        if (_lastUiTrackId == TrackKey.From(track))
+        var nextKey = TrackKey.From(track);
+        if (_lastUiTrackId == nextKey)
             return;
-        _lastUiTrackId = TrackKey.From(track);
-        SyncPlayingFlags(_allTracksInView);
+        _lastUiTrackId = nextKey;
+        UpdateViewPlayingHighlight(nextKey);
         MiniTitleText.Text = track.Name;
         MiniArtistPlaceholder.Visibility = Visibility.Collapsed;
         MiniArtistsControl.ItemsSource = track.ArtistList;
@@ -6045,6 +6043,7 @@ public partial class MainWindow : Window
 
     private async void FavPlaylistsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (IsPlaylistBatchMode) return;
         if (FavPlaylistsList.SelectedItem is PlaylistItem pl)
         {
             UserPlaylistsList.SelectedItem = null;
@@ -6260,49 +6259,31 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdateFadePresetVisuals()
+    private void UpdateOptionPresetVisuals(int current, params (Button Btn, int Value)[] options)
     {
-        if (FadeOpt0 == null) return;
-        var activeBg = Application.Current.Resources["ThemeAccentBrush"] as Brush ?? BrushNeteaseRed;
+        var activeStyle = (Style)FindResource("AccentButtonStyle");
+        var idleStyle = (Style)FindResource("IconButtonStyle");
         var normalFg = Application.Current.Resources["ThemeTextSecondary"] as Brush ?? Brushes.Gray;
-        int ms = _settings.PauseFadeMs;
-
-        (Button Btn, int Value)[] opts =
-        [
-            (FadeOpt0, 0),
-            (FadeOpt400, 400),
-            (FadeOpt650, 650),
-            (FadeOpt1000, 1000)
-        ];
-        foreach (var (btn, val) in opts)
+        foreach (var (btn, val) in options)
         {
-            bool active = ms == val;
-            btn.Background = active ? activeBg : Brushes.Transparent;
+            bool active = current == val;
+            btn.Style = active ? activeStyle : idleStyle;
+            btn.ClearValue(BackgroundProperty);
             btn.Foreground = active ? Brushes.White : normalFg;
             btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
     }
 
+    private void UpdateFadePresetVisuals()
+    {
+        if (FadeOpt0 == null) return;
+        UpdateOptionPresetVisuals(_settings.PauseFadeMs, (FadeOpt0, 0), (FadeOpt400, 400), (FadeOpt650, 650), (FadeOpt1000, 1000));
+    }
+
     private void UpdateFpsPresetVisuals()
     {
         if (FpsOpt60 == null) return;
-        var activeBg = Application.Current.Resources["ThemeAccentBrush"] as Brush ?? BrushNeteaseRed;
-        var normalFg = Application.Current.Resources["ThemeTextSecondary"] as Brush ?? Brushes.Gray;
-        int fps = _settings.TargetFps;
-
-        (Button Btn, int Value)[] opts =
-        [
-            (FpsOpt60, 60),
-            (FpsOpt120, 120),
-            (FpsOpt144, 144)
-        ];
-        foreach (var (btn, val) in opts)
-        {
-            bool active = fps == val;
-            btn.Background = active ? activeBg : Brushes.Transparent;
-            btn.Foreground = active ? Brushes.White : normalFg;
-            btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
-        }
+        UpdateOptionPresetVisuals(_settings.TargetFps, (FpsOpt60, 60), (FpsOpt120, 120), (FpsOpt144, 144));
     }
 
     private void RefreshSettingsDynamicInfo()
@@ -7078,6 +7059,18 @@ public partial class MainWindow : Window
             if (_isLyricsViewOpen)
             {
                 CloseLyricsView_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (IsTrackBatchMode)
+            {
+                ExitTrackBatchMode();
+                e.Handled = true;
+                return;
+            }
+            if (IsPlaylistBatchMode)
+            {
+                ExitPlaylistBatchMode();
                 e.Handled = true;
                 return;
             }

@@ -2,18 +2,34 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False"
-        WindowStyle="ToolWindow" Width="390" SizeToContent="Height"
-        Background="{DynamicResource ThemeSettingsBgBrush}" Foreground="{DynamicResource ThemeTextPrimary}">
-    <StackPanel Margin="22,18,22,20">
-        <TextBlock x:Name="Prompt" TextWrapping="Wrap" FontSize="14"/>
-        <Border x:Name="InputBorder" CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource ThemeBorderBrush}"
-                Background="{DynamicResource ThemeSurfaceBrush}" Margin="0,12,0,0" Padding="10,7">
-            <TextBox x:Name="NameBox" MaxLength="80" AutomationProperties.Name="歌单名称" BorderThickness="0" Background="Transparent"
-                     Foreground="{DynamicResource ThemeTextPrimary}" CaretBrush="{DynamicResource ThemeAccentBrush}"/>
-        </Border>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-            <Button x:Name="CancelButton" IsCancel="True" Content="取消" Style="{StaticResource IconButtonStyle}" Padding="16,7" Margin="0,0,6,0"/>
-            <Button x:Name="Accept" Style="{StaticResource AccentButtonStyle}" Click="Accept_Click"/>
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Width="416" SizeToContent="Height"
+        Foreground="{DynamicResource ThemeTextPrimary}">
+    <Border Margin="12" CornerRadius="16"
+            Background="{DynamicResource ThemeSettingsBgBrush}"
+            BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1">
+        <Border.Effect>
+            <DropShadowEffect Color="#000000" BlurRadius="24" ShadowDepth="8" Opacity="0.35"/>
+        </Border.Effect>
+        <StackPanel Margin="22,16,22,20">
+            <Grid Margin="0,0,0,12" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown">
+                <TextBlock x:Name="HeaderTitle" FontSize="15" FontWeight="SemiBold"
+                           Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center"/>
+                <Button Width="28" Height="28" HorizontalAlignment="Right" Content="✕" FontSize="11"
+                        IsCancel="True" Foreground="{DynamicResource ThemeTextSecondary}"
+                        Style="{StaticResource IconButtonStyle}"/>
+            </Grid>
+            <TextBlock x:Name="Prompt" TextWrapping="Wrap" FontSize="13.5"
+                       Foreground="{DynamicResource ThemeTextSecondary}"/>
+            <Border x:Name="InputBorder" CornerRadius="10" BorderThickness="1" BorderBrush="{DynamicResource ThemeBorderBrush}"
+                    Background="{DynamicResource ThemeSurfaceBrush}" Margin="0,12,0,0" Padding="11,8">
+                <TextBox x:Name="NameBox" MaxLength="80" AutomationProperties.Name="歌单名称" BorderThickness="0" Background="Transparent"
+                         Foreground="{DynamicResource ThemeTextPrimary}" CaretBrush="{DynamicResource ThemeAccentBrush}" FontSize="13.5"/>
+            </Border>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+                <Button x:Name="CancelButton" IsCancel="True" Content="取消" Style="{StaticResource IconButtonStyle}" Padding="16,7" Margin="0,0,8,0"/>
+                <Button x:Name="Accept" Style="{StaticResource AccentButtonStyle}" Padding="18,7" Click="Accept_Click"/>
+            </StackPanel>
         </StackPanel>
-    </StackPanel>
+    </Border>
 </Window>

@@ -28,6 +28,7 @@ internal sealed partial class Coordinator
     internal sealed class FakePlayer
     {
         internal TrackItem? CurrentTrack;internal List<TrackItem> Queue=[];internal bool HasMixedSources=>Queue.Select(t=>t.Source).Distinct().Take(2).Count()>1;
+        internal long QueueRevision { get; set; }
         internal int Stops,Preloads;internal readonly List<(TrackItem Track,string Url)> Played=[];
         internal void SetQueueAndSelect(IEnumerable<TrackItem> tracks,TrackItem selected){Queue=tracks.ToList();CurrentTrack=selected;}
         internal void SelectTrack(TrackItem track)=>CurrentTrack=track;internal void StopImmediatelyForSwitch()=>Stops++;

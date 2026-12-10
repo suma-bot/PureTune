@@ -34,6 +34,7 @@ public sealed class BassGaplessEngine : IDisposable
     private double _nextDurationSec;
 
     private volatile bool _isPlaying;
+    private bool _desiredPlaying;
     private volatile bool _isMuted;
     private volatile float _volume = 0.75f;
     private bool _disposed;
@@ -313,6 +314,7 @@ public sealed class BassGaplessEngine : IDisposable
 
         lock (_lock)
         {
+            _desiredPlaying = startPlaying;
             if (!EnsureInitialized())
             {
                 PlaybackFailed?.Invoke(track, url, "音频引擎初始化失败");
@@ -326,6 +328,7 @@ public sealed class BassGaplessEngine : IDisposable
             int hitHandle = 0;
             double hitDur = 0;
             int oldCur = 0;
+            bool attached = false;
             lock (_lock)
             {
                 if (ct.IsCancellationRequested || _disposed || generation != _playGeneration) return false;
@@ -338,7 +341,7 @@ public sealed class BassGaplessEngine : IDisposable
                     _nextDurationSec = 0;
 
                     oldCur = _currentHandle;
-                    AttachAsCurrentLocked(hitHandle, track, hitDur, startPlaying);
+                    attached = AttachAsCurrentLocked(hitHandle, track, hitDur, startPlaying && _desiredPlaying);
                 }
             }
 
@@ -346,6 +349,12 @@ public sealed class BassGaplessEngine : IDisposable
             {
                 if (oldCur != 0)
                     FreeChannelDetached(oldCur);
+                if (!attached)
+                {
+                    Bass.StreamFree(hitHandle);
+                    PlaybackFailed?.Invoke(track, url, "BASS 混音器挂载失败");
+                    return false;
+                }
                 DiagnosticLogger.Info("BASS", $"Hot-swapped preloaded track: {track.Name}");
                 return true;
             }
@@ -391,6 +400,7 @@ public sealed class BassGaplessEngine : IDisposable
 
         int prevCur = 0;
         int dupNext = 0;
+        bool attachedOk;
         lock (_lock)
         {
             if (ct.IsCancellationRequested || _disposed || generation != _playGeneration)
@@ -406,35 +416,50 @@ public sealed class BassGaplessEngine : IDisposable
                 _nextTrack = null;
                 _nextDurationSec = 0;
             }
-            AttachAsCurrentLocked(newHandle, track, newDur, startPlaying);
+            attachedOk = AttachAsCurrentLocked(newHandle, track, newDur, startPlaying && _desiredPlaying);
         }
 
         if (prevCur != 0) FreeChannelDetached(prevCur);
         if (dupNext != 0) Bass.StreamFree(dupNext);
+        if (!attachedOk)
+        {
+            Bass.StreamFree(newHandle);
+            PlaybackFailed?.Invoke(track, url, "BASS 混音器挂载失败");
+            return false;
+        }
 
         DiagnosticLogger.Info("BASS", $"PlayAsync started: {track.Name} ({track.Source}, local={isLocalFile}, handle={newHandle})");
         return true;
     }
 
-    private void AttachAsCurrentLocked(int handle, TrackItem track, double durationSec, bool startPlaying)
+    private bool AttachAsCurrentLocked(int handle, TrackItem track, double durationSec, bool startPlaying)
     {
         if (_currentHandle != 0)
             BassMix.MixerRemoveChannel(_currentHandle);
+
+        var flags = BassFlags.MixerChanNoRampin | BassFlags.AutoFree;
+        if (!startPlaying)
+            flags |= BassFlags.MixerChanPause;
+
+        if (!BassMix.MixerAddChannel(_mixer, handle, flags))
+        {
+            _currentHandle = 0;
+            _currentTrack = null;
+            _currentDurationSec = 0;
+            _isPlaying = false;
+            return false;
+        }
 
         _currentHandle = handle;
         _currentTrack = track;
         _currentDurationSec = durationSec;
         _isPlaying = startPlaying;
 
-        var flags = BassFlags.MixerChanNoRampin | BassFlags.AutoFree;
-        if (!startPlaying)
-            flags |= BassFlags.MixerChanPause;
-
-        BassMix.MixerAddChannel(_mixer, handle, flags);
         BassMix.ChannelSetSync(handle, SyncFlags.End | SyncFlags.Mixtime, 0, _mixtimeEndProc, IntPtr.Zero);
         // 清空混音器旧残留缓冲，切歌/定位瞬时生效，同时声卡保持常开
         Bass.ChannelSetPosition(_mixer, 0, PositionFlags.Bytes);
         ApplyMixerVolume();
+        return true;
     }
 
     /// <summary>
@@ -519,6 +544,7 @@ public sealed class BassGaplessEngine : IDisposable
     {
         lock (_lock)
         {
+            _desiredPlaying = false;
             _isPlaying = false;
             if (_currentHandle != 0)
                 BassMix.ChannelFlags(_currentHandle, BassFlags.MixerChanPause, BassFlags.MixerChanPause);
@@ -529,6 +555,7 @@ public sealed class BassGaplessEngine : IDisposable
     {
         lock (_lock)
         {
+            _desiredPlaying = true;
             if (_currentHandle != 0)
             {
                 BassMix.ChannelFlags(_currentHandle, 0, BassFlags.MixerChanPause);
@@ -543,6 +570,7 @@ public sealed class BassGaplessEngine : IDisposable
         lock (_lock)
         {
             ++_playGeneration;
+            _desiredPlaying = false;
             _isPlaying = false;
             oldCur = _currentHandle;
             _currentHandle = 0;
