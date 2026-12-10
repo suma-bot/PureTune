@@ -13,6 +13,7 @@ using CloudLitePlayer.Helpers;
 using CloudLitePlayer.Models;
 using CloudLitePlayer.Services;
 using CloudLitePlayer.Views;
+using Forms = System.Windows.Forms;
 
 namespace CloudLitePlayer;
 
@@ -72,6 +73,8 @@ public partial class MainWindow : Window
     private DateTime _lastUserInputUtc = DateTime.UtcNow;
     private DateTime _lastIdleTrimUtc = DateTime.MinValue;
     private AppSettings _settings = new();
+    private Forms.NotifyIcon? _trayIcon;
+    private WindowState _lastNonMinimizedState = WindowState.Normal;
     private AmbientPalette _lastCoverPalette = new();
     private bool _initializingSettings = true;
 
@@ -308,6 +311,7 @@ public partial class MainWindow : Window
         _settings.UltraLowMemoryMode = false;
         _settings.EnableAmbientMotion = true;
         ChkLyricBlur.IsChecked = _settings.EnableLyricBlur;
+        ChkCloseToTray.IsChecked = _settings.CloseToTray;
         DesktopLyricsToggleBtn.Visibility = Visibility.Visible;
         UpdateDesktopLyricsToggleVisual();
 
@@ -5807,6 +5811,42 @@ public partial class MainWindow : Window
         Close();
     }
 
+    private Forms.NotifyIcon CreateTrayIcon()
+    {
+        using var stream = Application.GetResourceStream(new Uri("Assets/app.ico", UriKind.Relative)).Stream;
+        var menu = new Forms.ContextMenuStrip { ShowImageMargin = false };
+        menu.Items.Add("打开主窗口", null, (_, _) => RestoreMainWindow());
+        menu.Items.Add("退出 PureTune", null, (_, _) => Application.Current.Shutdown());
+        var tray = new Forms.NotifyIcon
+        {
+            Icon = new System.Drawing.Icon(stream, Forms.SystemInformation.SmallIconSize),
+            Text = "PureTune",
+            ContextMenuStrip = menu
+        };
+        tray.MouseClick += (_, e) =>
+        {
+            if (e.Button == Forms.MouseButtons.Left) RestoreMainWindow();
+        };
+        return tray;
+    }
+
+    private void HideToTray()
+    {
+        if (!IsVisible) return;
+        _trayIcon ??= CreateTrayIcon();
+        _trayIcon.Visible = true;
+        WindowState = WindowState.Minimized;
+        Hide();
+    }
+
+    private void RestoreMainWindow()
+    {
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = _lastNonMinimizedState;
+        Activate();
+        if (_trayIcon != null) _trayIcon.Visible = false;
+    }
+
     private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         const int WM_ENTERSIZEMOVE = 0x0231;
@@ -5851,6 +5891,7 @@ public partial class MainWindow : Window
 
     private void Window_StateChanged(object? sender, EventArgs e)
     {
+        if (WindowState != WindowState.Minimized) _lastNonMinimizedState = WindowState;
         MaxBtn.Content = WindowState == WindowState.Maximized ? "❐" : "□";
         // Compensate WindowChrome invisible border when maximized so edges aren't clipped
         MainShellGrid.Margin = WindowState == WindowState.Maximized
@@ -6128,9 +6169,7 @@ public partial class MainWindow : Window
             _desktopLyricsWindow.ClickThroughRequested += () => SetDesktopLyricsClickThrough(true, showToast: false);
             _desktopLyricsWindow.RestoreMainRequested += () =>
             {
-                if (WindowState == WindowState.Minimized)
-                    WindowState = WindowState.Normal;
-                Activate();
+                RestoreMainWindow();
                 _desktopLyricsWindow?.EnsureTopmostNoActivate();
             };
             _desktopLyricsWindow.HideRequested += () =>
@@ -6717,6 +6756,13 @@ public partial class MainWindow : Window
         }
     }
 
+    private void CloseToTray_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializingSettings) return;
+        _settings.CloseToTray = ChkCloseToTray.IsChecked == true;
+        AppSettingsService.Save(_settings);
+    }
+
     private void PerformanceOption_Changed(object sender, RoutedEventArgs e)
     {
         if (_initializingSettings) return;
@@ -6854,7 +6900,24 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        // 关窗前的最后一次“收听上报”必须在后台线程发起并稍等片刻：
+        if (!_settings.CloseToTray || !IsVisible) return;
+        e.Cancel = true;
+        // WPF 不允许在 Closing 事件内隐藏窗口，等本次关闭取消后再收进托盘。
+        Dispatcher.InvokeAsync(HideToTray);
+    }
+
+    private void Window_Closed(object? sender, EventArgs e)
+    {
+        if (_trayIcon != null)
+        {
+            var icon = _trayIcon.Icon;
+            var menu = _trayIcon.ContextMenuStrip;
+            _trayIcon.Dispose();
+            menu?.Dispose();
+            icon?.Dispose();
+        }
+
+        // 退出前的最后一次“收听上报”必须在后台线程发起并稍等片刻：
         // 以前是先 fire-and-forget 再 Dispose HttpClient，请求会被直接取消，记录静默丢失。
         try
         {

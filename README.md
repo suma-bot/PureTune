@@ -32,6 +32,8 @@ PureTune 是一款专为追求**极致低资源占用、流畅动效与原生质
   - 内置 6 套高对比配色：**雅致红白（默认） / 极简纯白 / 暖纸素白 / 石墨深灰 / 纯粹极黑 / 流光沉浸**；
   - 沉浸式歌词页支持封面主色动态氛围背景、逐句平滑居中滚动、景深模糊、外文双语歌词切换（`译`）以及点击封面进入**纯享封面模式**；
   - 内置**桌面顶层悬浮歌词**（支持多行滚动与传统单行双模式、透明度与字号调节、以及 Win32 `WS_EX_TRANSPARENT` 鼠标穿透纯展示模式）。
+- **关闭到系统托盘**
+  - 默认点击主窗口的关闭按钮时，音乐继续播放。单击托盘图标可恢复窗口，右键选择「退出 PureTune」可完全退出；在「偏好设置 → 窗口行为」中可关闭此选项。
 - **丝滑流畅交互**
   - 60 / 120 / 144 Hz 刷新率自适应，封面异步解码并发限流与按帧分批上屏，列表滚动与封面加载不掉帧。
 - **网易云音乐 & QQ 音乐双平台自有账号接入**
@@ -60,7 +62,7 @@ PureTune 是一款专为追求**极致低资源占用、流畅动效与原生质
 
 ### 编译与运行
 ```powershell
-git clone https://github.com/i-han9/PureTune.git
+git clone https://github.com/suma-bot/PureTune.git
 cd PureTune
 dotnet build CloudLitePlayer/CloudLitePlayer.csproj -c Release
 dotnet run --project CloudLitePlayer/CloudLitePlayer.csproj -c Release

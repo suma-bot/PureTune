@@ -15,7 +15,8 @@
         StateChanged="Window_StateChanged"
         Activated="Window_Activated"
         SizeChanged="Window_SizeChanged"
-        Closing="Window_Closing">
+        Closing="Window_Closing"
+        Closed="Window_Closed">
 
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="54"
@@ -2940,6 +2941,20 @@
 
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
                         <StackPanel>
+                            <TextBlock Text="窗口行为" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextSecondary}" Margin="4,0,0,8"/>
+                            <Border Background="{DynamicResource ThemeSettingsCardBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1" CornerRadius="16" Padding="14" Margin="0,0,0,16">
+                                <DockPanel>
+                                    <CheckBox x:Name="ChkCloseToTray" DockPanel.Dock="Right" Margin="12,0,0,0"
+                                              Style="{StaticResource MinimalToggleSwitchStyle}"
+                                              AutomationProperties.LabeledBy="{Binding ElementName=CloseToTrayLabel}"
+                                              Checked="CloseToTray_Changed" Unchecked="CloseToTray_Changed"/>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock x:Name="CloseToTrayLabel" Text="关闭窗口时收进托盘" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                        <TextBlock Text="音乐继续播放。单击托盘图标可返回，右键可退出。" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
                             <!-- Section 1: Designer Color Palettes & Visuals -->
                             <TextBlock Text="外观与设计师配色" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextSecondary}" Margin="4,0,0,8"/>
                             <Border Background="{DynamicResource ThemeSettingsCardBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1" CornerRadius="16" Padding="14" Margin="0,0,0,16">

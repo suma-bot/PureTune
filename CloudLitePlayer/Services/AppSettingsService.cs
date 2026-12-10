@@ -10,6 +10,7 @@ public class AppSettings
     public string ThemePreset { get; set; } = "RosePaper";
     public bool EnableAmbientMotion { get; set; } = true;
     public bool EnableLyricBlur { get; set; } = true;
+    public bool CloseToTray { get; set; } = true;
     public bool UltraLowMemoryMode { get; set; } = false;
     public int TargetFps { get; set; } = 144;
     public int PauseFadeMs { get; set; } = 650;
