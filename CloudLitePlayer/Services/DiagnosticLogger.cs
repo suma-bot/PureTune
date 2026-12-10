@@ -10,10 +10,7 @@ namespace CloudLitePlayer.Services;
 public static class DiagnosticLogger
 {
     private static readonly object Sync = new();
-    private static readonly string LogDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "CloudLitePlayer",
-        "logs");
+    private static readonly string LogDir = Path.Combine(AppPaths.DataDirectory, "logs");
     private static readonly string LogFile = Path.Combine(LogDir, "app.log");
     private static readonly string PrevLogFile = Path.Combine(LogDir, "app.prev.log");
     private const long MaxBytes = 512 * 1024;

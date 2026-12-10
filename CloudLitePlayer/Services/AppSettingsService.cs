@@ -37,10 +37,7 @@ public class AppSettings
 
 public static class AppSettingsService
 {
-    private static readonly string SettingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "CloudLitePlayer",
-        "settings.json");
+    private static readonly string SettingsPath = Path.Combine(AppPaths.DataDirectory, "settings.json");
 
     public static AppSettings Load()
     {

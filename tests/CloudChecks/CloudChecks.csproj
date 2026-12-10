@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/AudioCompatibilityBuffer.cs" Link="Source/AudioCompatibilityBuffer.cs" />
+    <Compile Include="../../CloudLitePlayer/Models/MusicModels.cs" Link="Source/MusicModels.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/AppPaths.cs" Link="Source/AppPaths.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/NeteaseApiClient.cs" Link="Source/NeteaseApiClient.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/NeteaseCloudDrive.cs" Link="Source/NeteaseCloudDrive.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/NeteaseCrypto.cs" Link="Source/NeteaseCrypto.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/LrcParser.cs" Link="Source/LrcParser.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../CloudLitePlayer/Models/MusicModels.cs" Link="Models/MusicModels.cs" />
+    <Compile Include="../../CloudLitePlayer/Models/TrackKey.cs" Link="Models/TrackKey.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/AudioCompatibilityBuffer.cs" Link="Services/AudioCompatibilityBuffer.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/AppPaths.cs" Link="Services/AppPaths.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/LrcParser.cs" Link="Services/LrcParser.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/LyricTimeline.cs" Link="Services/LyricTimeline.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/NeteaseCrypto.cs" Link="Services/NeteaseCrypto.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/NeteaseApiClient.cs" Link="Services/NeteaseApiClient.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/NeteaseCloudDrive.cs" Link="Services/NeteaseCloudDrive.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/NeteaseCloudUpload.cs" Link="Services/NeteaseCloudUpload.cs" />
+  </ItemGroup>
+</Project>

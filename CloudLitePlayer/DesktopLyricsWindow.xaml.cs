@@ -9,6 +9,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using CloudLitePlayer.Models;
+using CloudLitePlayer.Services;
 
 namespace CloudLitePlayer;
 
@@ -148,6 +149,7 @@ public partial class DesktopLyricsWindow : Window
     private string _fallbackArtist = string.Empty;
 
     private List<DesktopLyricItem> _items = [];
+    private readonly LyricDisplayState _lyricDisplayState = new();
     private int _activeIndex = -1;
     private double _targetScrollOffset;
     private double _currentScrollOffset;
@@ -373,11 +375,10 @@ public partial class DesktopLyricsWindow : Window
         int prev = _activeIndex;
         _activeIndex = clamped;
 
-        int anchor = clamped < 0 ? 0 : clamped;
-        int other = prev < 0 ? 0 : prev;
-        int from = Math.Max(0, Math.Min(anchor, other) - 8);
-        int to = Math.Min(_items.Count - 1, Math.Max(anchor, other) + 8);
-        for (int i = from; i <= to; i++)
+        Span<LyricUpdateRange> ranges = stackalloc LyricUpdateRange[5];
+        int rangeCount = _lyricDisplayState.GetUpdateRanges(_items, _items.Count, prev, clamped, ranges);
+        for (int r = 0; r < rangeCount; r++)
+        for (int i = ranges[r].From; i <= ranges[r].To; i++)
         {
             int dist = clamped < 0 ? 99 : Math.Abs(i - clamped);
             _items[i].LineOpacity = dist switch

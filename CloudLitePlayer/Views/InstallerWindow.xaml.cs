@@ -113,15 +113,19 @@ public partial class InstallerWindow : Window
             SetProgress(0.20, "正在关闭运行中的旧版本...");
             await Task.Run(() =>
             {
-                foreach (var proc in Process.GetProcessesByName("CloudLitePlayer"))
+                foreach (var candidate in Process.GetProcessesByName("CloudLitePlayer"))
                 {
+                    using var proc = candidate;
                     if (proc.Id == selfPid) continue;
                     try
                     {
-                        proc.Kill(entireProcessTree: true);
-                        proc.WaitForExit(3000);
+                        if (proc.MainModule?.FileName is not string path || !string.Equals(
+                                Path.GetFullPath(path), Path.GetFullPath(_targetExe), StringComparison.OrdinalIgnoreCase)) continue;
+                        proc.CloseMainWindow();
+                        if (!proc.WaitForExit(1500)) { proc.Kill(); proc.WaitForExit(3000); }
                     }
-                    catch { }
+                    catch (InvalidOperationException) { } // already exited
+                    catch (System.ComponentModel.Win32Exception) { } // cannot identify/control it; don't touch it
                 }
             });
             await Task.Delay(350);

@@ -9,9 +9,7 @@ namespace CloudLitePlayer;
 
 public partial class App : Application
 {
-    private static readonly string AppDataDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "CloudLitePlayer");
+    private static readonly string AppDataDir = AppPaths.DataDirectory;
 
     private static readonly string CrashLogPath = Path.Combine(AppDataDir, "crash.log");
 

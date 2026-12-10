@@ -111,28 +111,11 @@ public class ArtistRef
     public bool HasTrailingSeparator { get; set; }
 }
 
-/// <summary>听歌统计页里"最常听"的一行。</summary>
-public class StatsRankRow
-{
-    public string Rank { get; set; } = string.Empty;
-    public string Name { get; set; } = string.Empty;
-    public string Artists { get; set; } = string.Empty;
-    public string CountText { get; set; } = string.Empty;
-    public string CoverUrl { get; set; } = string.Empty;
-    public TrackItem? Track { get; set; }
-}
-
-/// <summary>听歌统计页里"好友日榜"的一行。</summary>
-public class StatsFriendRow
-{
-    public string Rank { get; set; } = string.Empty;
-    public string Nickname { get; set; } = string.Empty;
-    public string DurationText { get; set; } = string.Empty;
-}
-
 public class TrackItem : INotifyPropertyChanged
 {
     public long Id { get; set; }
+    /// <summary>本人网易云云盘记录所属账号；0 表示普通曲目。Id 保留云盘 songId。</summary>
+    public long CloudOwnerId { get; set; }
     /// <summary>曲目来源；Id 与 ExternalId 都只在各自来源内唯一。</summary>
     public MusicSource Source { get; set; } = MusicSource.Netease;
     /// <summary>源站自己的标识（QQ 音乐是 songmid），网易云曲目留空。</summary>
@@ -160,6 +143,7 @@ public class TrackItem : INotifyPropertyChanged
             _artistList = parts.Select((name, i) => new ArtistRef
             {
                 Id = i == 0 ? PrimaryArtistId : 0,
+                ExternalId = i == 0 ? ExternalArtistId : string.Empty,
                 Name = name,
                 HasTrailingSeparator = i < parts.Length - 1
             }).ToList();
@@ -412,12 +396,10 @@ public class AlbumItem
     public string CoverUrl { get; set; } = string.Empty;
     public int Size { get; set; }
     public long PublishTimeMs { get; set; }
-    public string YearText => PublishTimeMs > 0
-        ? DateTimeOffset.FromUnixTimeMilliseconds(PublishTimeMs).LocalDateTime.ToString("yyyy年")
-        : string.Empty;
-    public string DateText => PublishTimeMs > 0
-        ? DateTimeOffset.FromUnixTimeMilliseconds(PublishTimeMs).LocalDateTime.ToString("yyyy年M月d日")
-        : string.Empty;
+    private DateTime? LocalReleaseDate => PublishTimeMs > 0 && PublishTimeMs <= DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()
+        ? DateTimeOffset.FromUnixTimeMilliseconds(PublishTimeMs).LocalDateTime : null;
+    public string YearText => LocalReleaseDate?.ToString("yyyy年") ?? string.Empty;
+    public string DateText => LocalReleaseDate?.ToString("yyyy年M月d日") ?? string.Empty;
 }
 
 public class ArtistSuggestion

@@ -16,12 +16,10 @@ public sealed class QQMusicApiClient : IDisposable
 {
     private const string MusicuUrl = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 
-    private static string CookiePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CloudLitePlayer", "qq_cookie.txt");
+    private static string CookiePath => Path.Combine(AppPaths.DataDirectory, "qq_cookie.txt");
 
     /// <summary>昵称/头像的小缓存：重启后不用等网络就能显示账号。</summary>
-    private static string ProfilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CloudLitePlayer", "qq_profile.json");
+    private static string ProfilePath => Path.Combine(AppPaths.DataDirectory, "qq_profile.json");
 
     private readonly CookieContainer _cookies = new();
     private readonly HttpClient _http;
@@ -67,9 +65,11 @@ public sealed class QQMusicApiClient : IDisposable
     /// <summary>VIP 身份文案（如「绿钻 VIP」「超级会员」）。</summary>
     public string VipLabel => string.IsNullOrEmpty(_vipLabel) ? (_isVip ? "绿钻 VIP" : string.Empty) : _vipLabel;
 
-    public QQMusicApiClient()
+    public QQMusicApiClient() : this(null) { }
+
+    internal QQMusicApiClient(HttpMessageHandler? handler)
     {
-        var handler = new HttpClientHandler
+        handler ??= new HttpClientHandler
         {
             CookieContainer = _cookies,
             AutomaticDecompression = DecompressionMethods.All
@@ -88,10 +88,11 @@ public sealed class QQMusicApiClient : IDisposable
     {
         try
         {
-            if (!File.Exists(ProfilePath))
+            if (!HasCookie || !File.Exists(ProfilePath))
                 return;
             using var doc = JsonDocument.Parse(File.ReadAllText(ProfilePath));
             var root = doc.RootElement;
+            if (GetString(root, "owner") != _uin) return;
             _nickname = GetString(root, "nick");
             _avatarUrl = NormalizeImageUrl(GetString(root, "avatar"));
             _encryptedUin = GetString(root, "encUin");
@@ -118,6 +119,7 @@ public sealed class QQMusicApiClient : IDisposable
                 Directory.CreateDirectory(dir);
             File.WriteAllText(ProfilePath, JsonSerializer.Serialize(new Dictionary<string, object>
             {
+                ["owner"] = _uin,
                 ["nick"] = _nickname,
                 ["avatar"] = _avatarUrl,
                 ["encUin"] = _encryptedUin,
@@ -136,6 +138,7 @@ public sealed class QQMusicApiClient : IDisposable
     {
         if (!HasCookie)
             return false;
+        var revision = SessionRevision;
 
         // 1) 首选 UnifiedHomepageSrv.GetHomepageHeader：微信/QQ 登录都能返回真实昵称、头像、EncryptedUin 与 VIP 图标
         try
@@ -143,6 +146,7 @@ public sealed class QQMusicApiClient : IDisposable
             using var hpDoc = await PostPublicAsync("music.UnifiedHomepage.UnifiedHomepageSrv", "GetHomepageHeader",
                 new Dictionary<string, object?>(), ct);
 
+            if (revision != SessionRevision || !HasCookie) return false;
             if (GetInt(hpDoc.RootElement, "req_1", "code") == 0 &&
                 TryPath(hpDoc.RootElement, out var info, "req_1", "data", "Info"))
             {
@@ -177,6 +181,7 @@ public sealed class QQMusicApiClient : IDisposable
                 using var baseDoc = await PostPublicAsync("music.UserInfo.userInfoServer", "GetLoginUserInfo",
                     new Dictionary<string, object?>(), ct);
 
+                if (revision != SessionRevision || !HasCookie) return false;
                 if (GetInt(baseDoc.RootElement, "req_1", "code") == 0 &&
                     TryPath(baseDoc.RootElement, out var uinfo, "req_1", "data", "info"))
                 {
@@ -201,6 +206,7 @@ public sealed class QQMusicApiClient : IDisposable
                 using var doc = await PostPublicAsync("music.homepage.HomepageShareSvr", "GetMusicBusinessCard",
                     new Dictionary<string, object?> { ["EncUin"] = EncUin }, ct);
 
+                if (revision != SessionRevision || !HasCookie) return false;
                 FindProfileFields(doc.RootElement);
             }
             catch
@@ -212,6 +218,7 @@ public sealed class QQMusicApiClient : IDisposable
         if (string.IsNullOrEmpty(_avatarUrl) && _loginType == 2 && _uin.Length is >= 5 and <= 12)
             _avatarUrl = $"https://q1.qlogo.cn/g?b=qq&nk={_uin}&s=140";
 
+        if (revision != SessionRevision || !HasCookie) return false;
         _profileSyncedThisSession = true;
 
         if (!string.IsNullOrEmpty(_nickname) || !string.IsNullOrEmpty(_avatarUrl) || !string.IsNullOrEmpty(_encryptedUin))
@@ -388,6 +395,19 @@ public sealed class QQMusicApiClient : IDisposable
         }
     }
 
+    internal long SessionRevision { get; private set; }
+    private readonly string _anonymousCacheScope = Guid.NewGuid().ToString("N");
+    // The QQ 'liked' playlist has the same ID for every account.
+    internal string LibraryScope => _uin != "0" && _uin.Length <= 32 && _uin.All(char.IsAsciiDigit)
+        ? $"{_loginType}_{_uin}" : $"{_anonymousCacheScope}_{SessionRevision}";
+
+    private void ResetCachedProfile()
+    {
+        SessionRevision++;
+        _encryptedUin = _nickname = _avatarUrl = _vipLabel = string.Empty;
+        _isVip = _profileSyncedThisSession = false;
+    }
+
     // ---------- Cookie ----------
 
     private void LoadCookie()
@@ -424,8 +444,7 @@ public sealed class QQMusicApiClient : IDisposable
     {
         try
         {
-            var cookies = _cookies.GetCookies(new Uri("https://u.y.qq.com"));
-            foreach (Cookie c in cookies)
+            foreach (Cookie c in _cookies.GetAllCookies())
                 c.Expired = true;
         }
         catch { }
@@ -438,13 +457,8 @@ public sealed class QQMusicApiClient : IDisposable
         catch { }
 
         _uin = "0";
-        _encryptedUin = string.Empty;
-        _nickname = string.Empty;
-        _avatarUrl = string.Empty;
         _loginType = 2;
-        _isVip = false;
-        _vipLabel = string.Empty;
-        _profileSyncedThisSession = false;
+        ResetCachedProfile();
 
         try
         {
@@ -456,7 +470,8 @@ public sealed class QQMusicApiClient : IDisposable
 
     private bool ApplyCookieString(string raw)
     {
-        bool hasKey = false;
+        // Parse into a separate jar: a partial paste must not change the current account.
+        var incoming = new CookieContainer();
         foreach (var part in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var idx = part.IndexOf('=');
@@ -469,28 +484,19 @@ public sealed class QQMusicApiClient : IDisposable
 
             try
             {
-                _cookies.Add(new Cookie(name, value, "/", ".qq.com"));
+                incoming.Add(new Cookie(name, value, "/", ".qq.com"));
             }
-            catch
-            {
-                // 非法 cookie 字符（换行、逗号等）直接跳过，别让整串失效
-                continue;
-            }
-
-            if (name is "qqmusic_key" or "qm_keyst" or "qqmusic_playback_key")
-                hasKey = true;
-            if (name == "wxuin")
-            {
-                _uin = value;
-                _loginType = 1;
-            }
-            else if (name == "uin")
-            {
-                _uin = value;
-            }
+            catch (CookieException) { }
         }
 
-        return hasKey;
+        var jar = incoming.GetCookies(new Uri(MusicuUrl));
+        if (jar["qm_keyst"] == null && jar["qqmusic_key"] == null) return false;
+        foreach (Cookie old in _cookies.GetAllCookies()) old.Expired = true;
+        foreach (Cookie cookie in jar) _cookies.Add(cookie);
+        _uin = jar["wxuin"]?.Value ?? jar["uin"]?.Value ?? "0";
+        _loginType = jar["wxuin"] == null ? 2 : 1;
+        ResetCachedProfile();
+        return true;
     }
 
     // ---------- 扫码登录 ----------
@@ -643,6 +649,7 @@ public sealed class QQMusicApiClient : IDisposable
             }
         }
 
+        ResetCachedProfile();
         PersistCookies();
         _uin = uin;
         _loginType = 2;
@@ -751,6 +758,7 @@ public sealed class QQMusicApiClient : IDisposable
 
         if (req1.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
         {
+            ResetCachedProfile();
             var musicKey = GetString(data, "musickey");
             var musicId = GetLong(data, "musicid");
             var openId = GetString(data, "openid");
@@ -1178,65 +1186,15 @@ public sealed class QQMusicApiClient : IDisposable
         bool can128 = meta == null || meta.Size128 > 0;
 
         var candidates = new List<string?>();
-        void AddIf(bool cond, string? fn)
-        {
-            if (cond && !candidates.Contains(fn))
-                candidates.Add(fn);
-        }
-
-        // 对齐 QQ 音乐官方 6 档音质：臻品母带 2.0(AI00) / 臻品全景声(Q000) / Hi-Res(RS01) / SQ无损(F000) / HQ高品质(M800/O600) / 标准(M500/C400)
-        switch (quality)
-        {
-            case AudioQuality.Master:
-                AddIf(canMaster, $"AI00{mm}.flac");
-                AddIf(canHires, $"RS01{mm}.flac");
-                AddIf(canFlac, $"F000{mm}.flac");
-                AddIf(can320, $"M800{mm}.mp3");
-                AddIf(can192Ogg, $"O600{mm}.ogg");
-                AddIf(can128, $"M500{mm}.mp3");
-                AddIf(true, $"C400{mm}.m4a");
-                AddIf(true, null);
-                break;
-            case AudioQuality.Spatial:
-                AddIf(canAtmos, $"Q000{mm}.flac");
-                AddIf(canFlac, $"F000{mm}.flac");
-                AddIf(can320, $"M800{mm}.mp3");
-                AddIf(can192Ogg, $"O600{mm}.ogg");
-                AddIf(can128, $"M500{mm}.mp3");
-                AddIf(true, $"C400{mm}.m4a");
-                AddIf(true, null);
-                break;
-            case AudioQuality.HiRes:
-                AddIf(canHires, $"RS01{mm}.flac");
-                AddIf(canFlac, $"F000{mm}.flac");
-                AddIf(can320, $"M800{mm}.mp3");
-                AddIf(can192Ogg, $"O600{mm}.ogg");
-                AddIf(can128, $"M500{mm}.mp3");
-                AddIf(true, $"C400{mm}.m4a");
-                AddIf(true, null);
-                break;
-            case AudioQuality.Lossless:
-                AddIf(canFlac, $"F000{mm}.flac");
-                AddIf(can320, $"M800{mm}.mp3");
-                AddIf(can192Ogg, $"O600{mm}.ogg");
-                AddIf(can128, $"M500{mm}.mp3");
-                AddIf(true, $"C400{mm}.m4a");
-                AddIf(true, null);
-                break;
-            case AudioQuality.ExHigh:
-            case AudioQuality.Higher:
-                AddIf(can320, $"M800{mm}.mp3");
-                AddIf(can192Ogg, $"O600{mm}.ogg");
-                AddIf(can128, $"M500{mm}.mp3");
-                AddIf(true, $"C400{mm}.m4a");
-                AddIf(true, null);
-                break;
-            default:
-                AddIf(can128, $"M500{mm}.mp3");
-                AddIf(true, $"C400{mm}.m4a");
-                AddIf(true, null);
-                break;
-        }
+        if (quality == AudioQuality.Master && canMaster) candidates.Add($"AI00{mm}.flac");
+        if (quality == AudioQuality.Spatial && canAtmos) candidates.Add($"Q000{mm}.flac");
+        if ((quality is AudioQuality.HiRes or AudioQuality.Master) && canHires) candidates.Add($"RS01{mm}.flac");
+        if (quality >= AudioQuality.Lossless && canFlac) candidates.Add($"F000{mm}.flac");
+        if (quality >= AudioQuality.Higher && can320) candidates.Add($"M800{mm}.mp3");
+        if (quality >= AudioQuality.Higher && can192Ogg) candidates.Add($"O600{mm}.ogg");
+        if (can128) candidates.Add($"M500{mm}.mp3");
+        candidates.Add($"C400{mm}.m4a");
+        candidates.Add(null); // ask QQ for its default file once, never search another provider
 
         int lastResult = 0;
         if (HasCookie)
@@ -1260,16 +1218,9 @@ public sealed class QQMusicApiClient : IDisposable
                 }
                 lastResult = result;
                 if (result == -1314)
-                    break;
+                    return (null, null, "QQ 音乐提示版权受限，无法播放");
             }
         }
-
-        // 兜底：不传 filename 让 QQ 服务端自动按真实 media_mid 下发默认直链
-        var (autoUrl, autoResult) = await RequestVkeyAsync(songMid, fileName: null, useWebFallback: !HasCookie, ct);
-        if (!string.IsNullOrEmpty(autoUrl))
-            return (autoUrl, InferQualityFromUrl(autoUrl), null);
-        if (lastResult == 0)
-            lastResult = autoResult;
 
         // 再兜底：Web 端 CgiGetVkey（ct=24）拉取直链
         foreach (var webFile in new string?[] { null, $"M800{mm}.mp3", $"M500{mm}.mp3", $"C400{mm}.m4a" })
@@ -1277,8 +1228,8 @@ public sealed class QQMusicApiClient : IDisposable
             var (webUrl, webResult) = await RequestVkeyAsync(songMid, webFile, useWebFallback: true, ct);
             if (!string.IsNullOrEmpty(webUrl))
                 return (webUrl, InferQualityFromUrl(webUrl), null);
-            if (lastResult == 0)
-                lastResult = webResult;
+            if (webResult == -1314) return (null, null, "QQ 音乐提示版权受限，无法播放");
+            if (lastResult == 0) lastResult = webResult;
         }
 
         if (!HasCookie)
@@ -1442,18 +1393,20 @@ public sealed class QQMusicApiClient : IDisposable
             {
                 var root = doc.RootElement;
 
-                if (!root.TryGetProperty("req_1", out var req) ||
-                    !req.TryGetProperty("data", out var data))
-                    return (null, root.TryGetProperty("code", out var rc) ? rc.GetInt32() : 0);
+                int code = GetInt(root, "code");
+                if (code != 0 || !root.TryGetProperty("req_1", out var req)) return (null, code);
+                code = GetInt(req, "code");
+                if (code != 0 || !req.TryGetProperty("data", out var data)) return (null, code);
 
                 int result = 0;
                 if (data.TryGetProperty("midurlinfo", out var infos) && infos.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var info in infos.EnumerateArray())
                     {
-                        if (info.TryGetProperty("result", out var r) && r.TryGetInt32(out var rv))
-                            result = rv;
-
+                        var returnedMid = GetString(info, "songmid");
+                        if (!string.IsNullOrEmpty(returnedMid) && returnedMid != songMid) continue;
+                        result = GetInt(info, "result");
+                        if (result != 0) continue;
                         var purl = GetString(info, "purl");
                         if (string.IsNullOrEmpty(purl))
                             continue;
@@ -1491,88 +1444,16 @@ public sealed class QQMusicApiClient : IDisposable
                 return (null, result);
             }
         }
-        catch
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
-            return (null, 0);
+            throw new HttpRequestException("连接 QQ 音乐失败，请检查网络后重试。", ex);
         }
+        catch (JsonException ex) { throw new InvalidDataException("QQ 音乐返回了无法识别的播放响应。", ex); }
     }
 
-    /// <summary>
-    /// 使用 QQ 音乐专用 HttpClient（带 y.qq.com Referer 与 QQ Cookie）下载音频到临时文件，
-    /// 避免走网易云 HttpClient（带 music.163.com Referer）被 QQ 音乐 CDN 403 拦截。
-    /// </summary>
-    public async Task<string?> DownloadAudioToTempFileAsync(string url, long songId, CancellationToken ct = default)
-    {
-        try
-        {
-            var tempDir = Path.Combine(Path.GetTempPath(), "CloudLitePlayer");
-            Directory.CreateDirectory(tempDir);
-
-            var threshold = DateTime.UtcNow - TimeSpan.FromMinutes(30);
-            foreach (var old in Directory.GetFiles(tempDir, "stream_*"))
-            {
-                try
-                {
-                    if (File.GetLastWriteTimeUtc(old) < threshold)
-                        File.Delete(old);
-                }
-                catch { }
-            }
-
-            string ext = ".mp3";
-            if (url.Contains(".flac", StringComparison.OrdinalIgnoreCase)) ext = ".flac";
-            else if (url.Contains(".ogg", StringComparison.OrdinalIgnoreCase)) ext = ".ogg";
-            else if (url.Contains(".m4a", StringComparison.OrdinalIgnoreCase)) ext = ".m4a";
-
-            // 构造候选地址：原地址 + http/https 协议切换 + 备用 QQ CDN 节点，避免单节点 TLS/403 导致免费曲缓冲失败
-            var urls = new List<string> { url };
-            if (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                urls.Add("http://" + url.Substring(8));
-            else if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
-                urls.Add("https://" + url.Substring(7));
-
-            if (Uri.TryCreate(url, UriKind.Absolute, out var parsed) && !string.IsNullOrEmpty(parsed.PathAndQuery))
-            {
-                var mirror = "https://ws.stream.qqmusic.qq.com" + parsed.PathAndQuery;
-                if (!urls.Contains(mirror, StringComparer.OrdinalIgnoreCase))
-                    urls.Add(mirror);
-            }
-
-            foreach (var candidateUrl in urls)
-            {
-                try
-                {
-                    var filePath = Path.Combine(tempDir, $"stream_{Math.Abs(songId)}_{Environment.TickCount64}{ext}");
-                    using var req = new HttpRequestMessage(HttpMethod.Get, candidateUrl);
-                    req.Headers.Referrer = new Uri("https://y.qq.com/");
-                    using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-                    if (!resp.IsSuccessStatusCode)
-                    {
-                        DiagnosticLogger.Info("QQDownload", $"HTTP {(int)resp.StatusCode} for {candidateUrl.Split('?')[0]}");
-                        continue;
-                    }
-                    await using var fs = File.Create(filePath);
-                    await resp.Content.CopyToAsync(fs, ct);
-                    if (fs.Length > 1024)
-                        return filePath;
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception ex)
-                {
-                    DiagnosticLogger.Info("QQDownload", $"Attempt failed ({ex.Message}) for {candidateUrl.Split('?')[0]}");
-                }
-            }
-            return null;
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex)
-        {
-            DiagnosticLogger.Error("QQDownload", "DownloadAudioToTempFileAsync failed", ex);
-            return null;
-        }
-    }
-
-    // ---------- HTTP ----------
+    public Task<string?> DownloadAudioToTempFileAsync(string url, long songId, CancellationToken ct = default)
+        => AudioCompatibilityBuffer.FetchAsync(_http, url, ct);
 
     // ---------- 我的歌单 / 收藏 ----------
 
@@ -2557,7 +2438,10 @@ public sealed class QQMusicApiClient : IDisposable
     }
 
     private static int GetInt(JsonElement el, string name)
-        => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var v) && v.TryGetInt32(out var i) ? i : 0;
+    {
+        var value = GetLong(el, name);
+        return value is >= int.MinValue and <= int.MaxValue ? (int)value : 0;
+    }
 
     private static long GetLong(JsonElement el, string name)
     {

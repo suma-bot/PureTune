@@ -6,6 +6,7 @@ namespace CloudLitePlayer.Services;
 
 public class StartupCacheData
 {
+    public MusicSource BrowseSource { get; set; }
     public UserProfile? User { get; set; }
     public List<PlaylistItem> UserPlaylists { get; set; } = [];
     public List<PlaylistItem> DiscoverPlaylists { get; set; } = [];
@@ -15,75 +16,45 @@ public class StartupCacheData
     public TrackItem? LastPlayedTrack { get; set; }
     public List<TrackItem> LastQueue { get; set; } = [];
     public string LastQueueSourceName { get; set; } = string.Empty;
+    public bool LastQueueIsMixed { get; set; }
 }
 
-/// <summary>
-/// Tiny local JSON cache so app startup renders user playlists and discover page instantaneously (0ms wait),
-/// while fresh data refreshes silently in the background.
-/// </summary>
+/// <summary>Disposable UI snapshots, unlike the user-authored mixed playlist library.</summary>
 public static class LocalCacheService
 {
-    private static readonly string BaseDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "CloudLitePlayer");
+    private static readonly string Startup = Path.Combine(AppPaths.DataDirectory, "startup_cache.json");
+    // Display strings (thumbnail variants, formatted durations, VIP badges) are reconstructed, not cached.
+    private static readonly JsonSerializerOptions Options = new() { IgnoreReadOnlyProperties = true };
+    public static StartupCacheData? Load() => Read<StartupCacheData>(Startup);
+    public static void Save(StartupCacheData data) => Write(Startup, data);
+    public static List<TrackItem>? LoadPlaylistTracks(string cacheKey) => Read<List<TrackItem>>(Playlist(cacheKey));
+    public static void SavePlaylistTracks(string cacheKey, List<TrackItem> tracks) => Write(Playlist(cacheKey), tracks);
 
-    private static readonly string CachePath = Path.Combine(BaseDir, "startup_cache.json");
-    private static readonly string PlaylistsDir = Path.Combine(BaseDir, "playlists");
-    private static readonly object IoLock = new();
+    private static string? Playlist(string key) => !string.IsNullOrEmpty(key) && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')
+        ? Path.Combine(AppPaths.DataDirectory, "playlists", key + ".json") : null;
 
-    public static StartupCacheData? Load()
+    internal static T? Read<T>(string? path) where T : class
     {
+        if (path == null) return null;
         try
         {
-            if (!File.Exists(CachePath))
-                return null;
-            string json;
-            lock (IoLock)
-                json = File.ReadAllText(CachePath);
-            return JsonSerializer.Deserialize<StartupCacheData>(json);
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return JsonSerializer.Deserialize<T>(file);
         }
-        catch
-        {
-            return null;
-        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
 
-    public static void Save(StartupCacheData data)
+    internal static void Write<T>(string? path, T value)
     {
+        if (path == null) return;
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            Directory.CreateDirectory(BaseDir);
-            var json = JsonSerializer.Serialize(data);
-            lock (IoLock)
-                File.WriteAllText(CachePath, json);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using (var file = File.Open(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) JsonSerializer.Serialize(file, value, Options);
+            File.Move(temp, path, overwrite: true);
         }
-        catch { }
-    }
-
-    public static List<TrackItem>? LoadPlaylistTracks(string cacheKey)
-    {
-        try
-        {
-            var path = Path.Combine(PlaylistsDir, $"{cacheKey}.json");
-            if (!File.Exists(path))
-                return null;
-            var json = File.ReadAllText(path);
-            return JsonSerializer.Deserialize<List<TrackItem>>(json);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    public static void SavePlaylistTracks(string cacheKey, List<TrackItem> tracks)
-    {
-        try
-        {
-            Directory.CreateDirectory(PlaylistsDir);
-            var path = Path.Combine(PlaylistsDir, $"{cacheKey}.json");
-            File.WriteAllText(path, JsonSerializer.Serialize(tracks));
-        }
-        catch { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+        finally { try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
     }
 }

@@ -35,10 +35,7 @@ public sealed class ImageCacheService : IDisposable
 
     public ImageCacheService()
     {
-        _diskCacheDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "CloudLitePlayer",
-            "covers");
+        _diskCacheDir = Path.Combine(AppPaths.DataDirectory, "covers");
         Directory.CreateDirectory(_diskCacheDir);
 
         var handler = new SocketsHttpHandler

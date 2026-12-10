@@ -6,7 +6,7 @@ using CloudLitePlayer.Models;
 
 namespace CloudLitePlayer.Services;
 
-public class NeteaseApiClient : IDisposable
+public partial class NeteaseApiClient : IDisposable
 {
     private const string BaseUrl = "https://music.163.com";
     private const string EapiBaseUrl = "https://interface3.music.163.com";
@@ -18,21 +18,22 @@ public class NeteaseApiClient : IDisposable
     private readonly string _sessionFilePath;
     private readonly Dictionary<string, (string Url, string? Level, long Size, DateTime ExpiresAt)> _urlCache = new();
     private readonly object _urlCacheLock = new();
+    private long _sessionRevision;
 
     public UserProfile CurrentUser { get; private set; } = new();
 
-    public NeteaseApiClient()
-    {
-        var appDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "CloudLitePlayer");
-        Directory.CreateDirectory(appDir);
-        _sessionFilePath = Path.Combine(appDir, "session.json");
+    public NeteaseApiClient() : this(null, null) { }
 
-        var handler = new HttpClientHandler
+    // A supplied handler and session path keep offline checks away from real accounts.
+    internal NeteaseApiClient(HttpMessageHandler? handler, string? sessionFilePath)
+    {
+        _sessionFilePath = sessionFilePath ?? Path.Combine(AppPaths.DataDirectory, "session.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(_sessionFilePath)!);
+        handler ??= new HttpClientHandler
         {
             CookieContainer = _cookies,
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+            AllowAutoRedirect = false
         };
 
         _http = new HttpClient(handler)
@@ -107,27 +108,41 @@ public class NeteaseApiClient : IDisposable
         }
     }
 
+    /// <summary>Invalidates signed URLs and in-flight URL requests when account/session state changes.</summary>
+    public void ClearPlaybackUrlCache()
+    {
+        lock (_urlCacheLock)
+        {
+            _sessionRevision++;
+            _urlCache.Clear();
+        }
+    }
+
     public void Logout()
     {
-        CurrentUser = new UserProfile();
+        lock (_urlCacheLock)
+        {
+            ClearPlaybackUrlCache();
+            CurrentUser = new UserProfile();
+            AddCookie("MUSIC_U", "");
+            AddCookie("__csrf", "");
+        }
         try
         {
             if (File.Exists(_sessionFilePath))
                 File.Delete(_sessionFilePath);
         }
         catch { }
-
-        AddCookie("MUSIC_U", "");
-        AddCookie("__csrf", "");
     }
 
-    private async Task<JsonDocument> PostWeApiAsync(string path, object payload, CancellationToken ct = default)
+    private async Task<JsonDocument> PostWeApiAsync(string path, object payload, CancellationToken ct = default,
+        bool useInterfaceHost = false)
     {
         var csrf = GetCsrfToken();
         var json = JsonSerializer.Serialize(payload);
         var encrypted = NeteaseCrypto.EncryptWeApi(json);
 
-        var url = $"{BaseUrl}{path}";
+        var url = $"{(useInterfaceHost ? "https://interface.music.163.com" : BaseUrl)}{path}";
         if (!string.IsNullOrEmpty(csrf))
         {
             url += (url.Contains('?') ? "&" : "?") + $"csrf_token={Uri.EscapeDataString(csrf)}";
@@ -175,6 +190,7 @@ public class NeteaseApiClient : IDisposable
         string msg = doc.RootElement.TryGetProperty("message", out var m) ? m.GetString() ?? "" : "";
         if (code == 803)
         {
+            ClearPlaybackUrlCache();
             SaveSession();
             await RefreshUserProfileAsync(ct);
         }
@@ -183,27 +199,38 @@ public class NeteaseApiClient : IDisposable
 
     public async Task<UserProfile> RefreshUserProfileAsync(CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        long revision;
+        lock (_urlCacheLock) revision = _sessionRevision;
+        UserProfile? nextUser = null;
         try
         {
             using var doc = await PostWeApiAsync("/weapi/nuser/account/get", new { }, ct);
             if (doc.RootElement.TryGetProperty("profile", out var profile) && profile.ValueKind == JsonValueKind.Object)
             {
-                CurrentUser = new UserProfile
+                nextUser = new UserProfile
                 {
                     UserId = profile.TryGetProperty("userId", out var uid) ? uid.GetInt64() : 0,
                     Nickname = profile.TryGetProperty("nickname", out var nick) ? nick.GetString() ?? "" : "",
                     AvatarUrl = EnsureHttps(profile.TryGetProperty("avatarUrl", out var av) ? av.GetString() ?? "" : ""),
                     VipType = profile.TryGetProperty("vipType", out var vip) ? vip.GetInt32() : 0
                 };
-                return CurrentUser;
             }
         }
+        catch (OperationCanceledException) { throw; }
         catch { }
 
-        CurrentUser = new UserProfile();
-        // Ensure guest machines have an anonymous cookie so NetEase returns playable URLs without login
-        await EnsureGuestCookieAsync(ct);
-        return CurrentUser;
+        lock (_urlCacheLock)
+        {
+            if (revision != _sessionRevision)
+                throw new OperationCanceledException("网易云账号已切换，请重新加载账号状态。", ct);
+            nextUser ??= new UserProfile();
+            if (nextUser.UserId != CurrentUser.UserId) ClearPlaybackUrlCache();
+            CurrentUser = nextUser;
+        }
+        if (!nextUser.IsLoggedIn)
+            await EnsureGuestCookieAsync(ct);
+        return nextUser;
     }
 
     private async Task EnsureGuestCookieAsync(CancellationToken ct = default)
@@ -221,6 +248,7 @@ public class NeteaseApiClient : IDisposable
                 username = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{deviceId} 1"))
             }, ct);
         }
+        catch (OperationCanceledException) { throw; }
         catch { }
     }
 
@@ -1096,17 +1124,26 @@ public class NeteaseApiClient : IDisposable
 
     public async Task<(string? Url, string? Level, long Size)> GetSongUrlAsync(long songId, AudioQuality quality, CancellationToken ct = default)
     {
-        var cacheKey = $"{songId}_{quality}";
+        ct.ThrowIfCancellationRequested();
+        long revision;
+        long userId;
+        string cacheKey;
         lock (_urlCacheLock)
         {
+            revision = _sessionRevision;
+            userId = CurrentUser.UserId;
+            cacheKey = $"{revision}_{userId}_{songId}_{quality}";
             if (_urlCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > DateTime.UtcNow)
                 return (cached.Url, cached.Level, cached.Size);
         }
 
         var result = await FetchSongUrlCoreAsync(songId, quality, ct);
-        if (!string.IsNullOrEmpty(result.Url))
+        ct.ThrowIfCancellationRequested();
+        lock (_urlCacheLock)
         {
-            lock (_urlCacheLock)
+            if (revision != _sessionRevision || userId != CurrentUser.UserId)
+                throw new OperationCanceledException("网易云账号已切换，请重新播放。", ct);
+            if (!string.IsNullOrEmpty(result.Url))
             {
                 if (_urlCache.Count > 30) _urlCache.Clear();
                 _urlCache[cacheKey] = (result.Url, result.Level, result.Size, DateTime.UtcNow.AddMinutes(12));
@@ -1117,6 +1154,8 @@ public class NeteaseApiClient : IDisposable
 
     private async Task<(string? Url, string? Level, long Size)> FetchSongUrlCoreAsync(long songId, AudioQuality quality, CancellationToken ct = default)
     {
+        HttpRequestException? lastNetworkError = null;
+        bool receivedResponse = false;
         var level = quality.ToApiLevel();
         // Prefer universally supported MP3 for Standard/Higher/ExHigh (FLAC for Lossless/HiRes/Spatial/Master)
         var encodeType = (quality is AudioQuality.Lossless or AudioQuality.HiRes or AudioQuality.Spatial or AudioQuality.Master)
@@ -1143,10 +1182,15 @@ public class NeteaseApiClient : IDisposable
                     encodeType = tryEnc
                 }, ct);
 
-                var parsed = ExtractSongUrl(doc.RootElement);
+                receivedResponse = true;
+                var parsed = ExtractSongUrl(doc.RootElement, songId);
                 if (!string.IsNullOrEmpty(parsed.Url))
                     return parsed;
             }
+            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && ex.InnerException is TimeoutException)
+            { lastNetworkError = new HttpRequestException("网易云取播放地址超时。", ex); }
+            catch (OperationCanceledException) { throw; }
+            catch (HttpRequestException ex) { lastNetworkError = ex; }
             catch { }
         }
 
@@ -1160,10 +1204,15 @@ public class NeteaseApiClient : IDisposable
                 encodeType = "mp3"
             }, ct);
 
-            var parsed = ExtractSongUrl(doc.RootElement);
+            receivedResponse = true;
+            var parsed = ExtractSongUrl(doc.RootElement, songId);
             if (!string.IsNullOrEmpty(parsed.Url))
                 return parsed;
         }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && ex.InnerException is TimeoutException)
+        { lastNetworkError = new HttpRequestException("网易云取播放地址超时。", ex); }
+        catch (OperationCanceledException) { throw; }
+        catch (HttpRequestException ex) { lastNetworkError = ex; }
         catch { }
 
         // 3. Fallback to classic player/url endpoint (best compatibility for guest & non-VIP accounts, pure MP3)
@@ -1177,10 +1226,15 @@ public class NeteaseApiClient : IDisposable
                     br
                 }, ct);
 
-                var parsed = ExtractSongUrl(doc.RootElement);
+                receivedResponse = true;
+                var parsed = ExtractSongUrl(doc.RootElement, songId);
                 if (!string.IsNullOrEmpty(parsed.Url))
                     return parsed;
             }
+            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && ex.InnerException is TimeoutException)
+            { lastNetworkError = new HttpRequestException("网易云取播放地址超时。", ex); }
+            catch (OperationCanceledException) { throw; }
+            catch (HttpRequestException ex) { lastNetworkError = ex; }
             catch { }
         }
 
@@ -1196,60 +1250,34 @@ public class NeteaseApiClient : IDisposable
                     encodeType = "mp3"
                 }, ct);
 
-                var parsed = ExtractSongUrl(doc.RootElement);
+                receivedResponse = true;
+                var parsed = ExtractSongUrl(doc.RootElement, songId);
                 if (!string.IsNullOrEmpty(parsed.Url))
                     return parsed;
             }
+            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && ex.InnerException is TimeoutException)
+            { lastNetworkError = new HttpRequestException("网易云取播放地址超时。", ex); }
+            catch (OperationCanceledException) { throw; }
+            catch (HttpRequestException ex) { lastNetworkError = ex; }
             catch { }
         }
 
+        if (!receivedResponse && lastNetworkError != null) throw lastNetworkError;
         return (null, null, 0);
     }
 
-    public async Task<string?> DownloadAudioToTempFileAsync(string url, long songId, CancellationToken ct = default)
-    {
-        try
-        {
-            var tempDir = Path.Combine(Path.GetTempPath(), "CloudLitePlayer");
-            Directory.CreateDirectory(tempDir);
+    public Task<string?> DownloadAudioToTempFileAsync(string url, long songId, CancellationToken ct = default)
+        => AudioCompatibilityBuffer.FetchAsync(_http, url, ct);
 
-            // Clean old temp audio files so disk never grows.
-            // 只删 30 分钟以前的文件：以前是“全部删除”，会把正在播放的那个 stream_* 一起删掉，
-            // 导致下一首的兼容模式降级播放把当前歌曲的文件干掉。
-            var threshold = DateTime.UtcNow - TimeSpan.FromMinutes(30);
-            foreach (var old in Directory.GetFiles(tempDir, "stream_*"))
-            {
-                try
-                {
-                    if (File.GetLastWriteTimeUtc(old) < threshold)
-                        File.Delete(old);
-                }
-                catch { }
-            }
-
-            string ext = ".mp3";
-            if (url.Contains(".flac", StringComparison.OrdinalIgnoreCase)) ext = ".flac";
-            else if (url.Contains(".m4a", StringComparison.OrdinalIgnoreCase)) ext = ".m4a";
-
-            var filePath = Path.Combine(tempDir, $"stream_{songId}_{Environment.TickCount64}{ext}");
-            using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
-            resp.EnsureSuccessStatusCode();
-            await using var fs = File.Create(filePath);
-            await resp.Content.CopyToAsync(fs, ct);
-            return filePath;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static (string? Url, string? Level, long Size) ExtractSongUrl(JsonElement root)
+    private static (string? Url, string? Level, long Size) ExtractSongUrl(JsonElement root, long expectedSongId)
     {
         if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in data.EnumerateArray())
             {
+                if (item.ValueKind != JsonValueKind.Object || CloudNumber(item, "id") != expectedSongId) continue;
+                if (item.TryGetProperty("freeTrialInfo", out var trial) && trial.ValueKind != JsonValueKind.Null &&
+                    !(trial.ValueKind == JsonValueKind.String && (string.IsNullOrEmpty(trial.GetString()) || trial.GetString() == "null"))) continue;
                 var url = item.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
                 var lvl = item.TryGetProperty("level", out var l) && l.ValueKind == JsonValueKind.String ? l.GetString() : null;
                 var size = item.TryGetProperty("size", out var s) && s.ValueKind == JsonValueKind.Number ? s.GetInt64() : 0;
@@ -1257,7 +1285,7 @@ public class NeteaseApiClient : IDisposable
                 {
                     lvl = br >= 900000 ? "lossless" : br >= 300000 ? "exhigh" : br >= 180000 ? "higher" : "standard";
                 }
-                if (!string.IsNullOrWhiteSpace(url))
+                if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
                 {
                     // Keep original scheme (http/https) for maximum compatibility
                     return (url, lvl, size);

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>PureTune.WindowChecks</AssemblyName>
+    <AppOutput Condition="'$(AppOutput)' == ''">$(MSBuildThisFileDirectory)..\..\CloudLitePlayer\bin\Release\net10.0-windows</AppOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../CloudLitePlayer/App.xaml" Link="AppResources.xaml" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Reference the integrated output, never build the shared main-project obj. -->
+    <Reference Include="PureTune"><HintPath>$(AppOutput)\PureTune.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+  <Target Name="CopyAppRuntime" AfterTargets="Build">
+    <ItemGroup><AppRuntime Include="$(AppOutput)\*.dll" /></ItemGroup>
+    <Copy SourceFiles="@(AppRuntime)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

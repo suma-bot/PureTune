@@ -1,0 +1,9 @@
+**/bin/
+**/obj/
+.vs/
+*.user
+/dist/
+/release/
+/artifacts/
+**/*_wpftmp.csproj
+tests/**/artifacts/

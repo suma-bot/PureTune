@@ -37,6 +37,8 @@ public sealed class BassGaplessEngine : IDisposable
     private volatile bool _isMuted;
     private volatile float _volume = 0.75f;
     private bool _disposed;
+    private long _playGeneration;
+    private long _preloadGeneration;
 
     public event Action<TrackItem>? GaplessAdvanced;
     public event Action<TrackItem, int>? TrackFinished;
@@ -70,6 +72,12 @@ public sealed class BassGaplessEngine : IDisposable
     }
 
     public bool IsPlaying => _isPlaying;
+
+    internal (TrackItem? Track, TimeSpan Position) ListenSnapshot()
+    {
+        lock (_lock) return (_currentTrack, Position);
+    }
+    public long PlaybackGeneration => Interlocked.Read(ref _playGeneration);
 
     public TimeSpan Position
     {
@@ -112,19 +120,19 @@ public sealed class BassGaplessEngine : IDisposable
         }
     }
 
-    public bool HasPreloaded(long trackId)
+    public bool HasPreloaded(TrackKey trackKey)
     {
         lock (_lock)
         {
-            return _nextHandle != 0 && _nextTrack != null && _nextTrack.Id == trackId;
+            return _nextHandle != 0 && _nextTrack != null && TrackKey.From(_nextTrack) == trackKey;
         }
     }
 
-    public bool HasLoadedTrack(long trackId)
+    public bool HasLoadedTrack(TrackKey trackKey)
     {
         lock (_lock)
         {
-            return _currentHandle != 0 && _currentTrack != null && _currentTrack.Id == trackId;
+            return _currentHandle != 0 && _currentTrack != null && TrackKey.From(_currentTrack) == trackKey;
         }
     }
 
@@ -154,13 +162,16 @@ public sealed class BassGaplessEngine : IDisposable
                 }
             }
 
-            // 加载官方 bassflac.dll 插件（原生无损 FLAC 解码；优先按短名加载以兼容单文件自解压目录）
-            _flacPlugin = Bass.PluginLoad("bassflac.dll");
-            if (_flacPlugin == 0)
+            // 仅从应用目录或运行时的原生解包目录加载插件。
+            var nativeDirectories = new[] { AppContext.BaseDirectory }.Concat(
+                (AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") as string ?? string.Empty)
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
+            foreach (var directory in nativeDirectories.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                string flacPath = Path.Combine(AppContext.BaseDirectory, "bassflac.dll");
-                if (File.Exists(flacPath))
-                    _flacPlugin = Bass.PluginLoad(flacPath);
+                if (!Path.IsPathFullyQualified(directory)) continue;
+                var flacPath = Path.Combine(directory, "bassflac.dll");
+                if (File.Exists(flacPath)) _flacPlugin = Bass.PluginLoad(flacPath);
+                if (_flacPlugin != 0) break;
             }
             DiagnosticLogger.Info("BASS", $"Loaded bassflac.dll (handle={_flacPlugin})");
 
@@ -209,8 +220,8 @@ public sealed class BassGaplessEngine : IDisposable
         }
         else
         {
-            // 按实际 URL 域名决定自定义 Header（避免 QQ→网易云兜底直链误带 y.qq.com Referer 被 403）
-            bool isQqCdn = url.Contains("qq.com", StringComparison.OrdinalIgnoreCase);
+            // 播放地址已按来源解析，QQ 来源始终使用 QQ 的请求头。
+            bool isQqCdn = track.Source == MusicSource.QQ;
             string bassUrl = isQqCdn
                 ? $"{url}\r\nReferer: https://y.qq.com/\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n"
                 : url;
@@ -237,12 +248,13 @@ public sealed class BassGaplessEngine : IDisposable
     /// </summary>
     public async Task<bool> PreloadNextAsync(TrackItem track, string url, bool isLocalFile, CancellationToken ct)
     {
-        if (_disposed || string.IsNullOrEmpty(url))
+        if (_disposed || ct.IsCancellationRequested || string.IsNullOrEmpty(url))
             return false;
+        long generation = Interlocked.Increment(ref _preloadGeneration);
 
         lock (_lock)
         {
-            if (_nextHandle != 0 && _nextTrack != null && _nextTrack.Id == track.Id)
+            if (_nextHandle != 0 && _nextTrack != null && TrackKey.From(_nextTrack) == TrackKey.From(track))
                 return true;
             if (!EnsureInitialized())
                 return false;
@@ -273,6 +285,11 @@ public sealed class BassGaplessEngine : IDisposable
         int oldNext = 0;
         lock (_lock)
         {
+            if (ct.IsCancellationRequested || _disposed || generation != _preloadGeneration)
+            {
+                Bass.StreamFree(newHandle);
+                return false;
+            }
             oldNext = _nextHandle;
             _nextHandle = newHandle;
             _nextTrack = track;
@@ -291,7 +308,8 @@ public sealed class BassGaplessEngine : IDisposable
     /// </summary>
     public async Task<bool> PlayAsync(TrackItem track, string url, bool isLocalFile, TimeSpan? startPosition, bool startPlaying, CancellationToken ct)
     {
-        if (_disposed) return false;
+        if (_disposed || ct.IsCancellationRequested) return false;
+        long generation = Interlocked.Increment(ref _playGeneration);
 
         lock (_lock)
         {
@@ -310,7 +328,8 @@ public sealed class BassGaplessEngine : IDisposable
             int oldCur = 0;
             lock (_lock)
             {
-                if (_nextHandle != 0 && _nextTrack != null && _nextTrack.Id == track.Id)
+                if (ct.IsCancellationRequested || _disposed || generation != _playGeneration) return false;
+                if (_nextHandle != 0 && _nextTrack != null && TrackKey.From(_nextTrack) == TrackKey.From(track))
                 {
                     hitHandle = _nextHandle;
                     hitDur = _nextDurationSec;
@@ -355,6 +374,7 @@ public sealed class BassGaplessEngine : IDisposable
             return false;
         }
 
+        if (generation != PlaybackGeneration) { if (newHandle != 0) Bass.StreamFree(newHandle); return false; }
         if (newHandle == 0)
         {
             DiagnosticLogger.Error("BASS", $"CreateDecodeStream failed ({track.Name}): {err}");
@@ -373,8 +393,13 @@ public sealed class BassGaplessEngine : IDisposable
         int dupNext = 0;
         lock (_lock)
         {
+            if (ct.IsCancellationRequested || _disposed || generation != _playGeneration)
+            {
+                Bass.StreamFree(newHandle);
+                return false;
+            }
             prevCur = _currentHandle;
-            if (_nextHandle != 0 && _nextTrack != null && _nextTrack.Id == track.Id)
+            if (_nextHandle != 0 && _nextTrack != null && TrackKey.From(_nextTrack) == TrackKey.From(track))
             {
                 dupNext = _nextHandle;
                 _nextHandle = 0;
@@ -421,12 +446,14 @@ public sealed class BassGaplessEngine : IDisposable
         TrackItem? finishedTrack = null;
         int finishedSecs = 0;
         TrackItem? promotedTrack = null;
+        long completedGeneration;
 
         lock (_lock)
         {
             if (channel != _currentHandle || _disposed)
                 return;
 
+            completedGeneration = _playGeneration;
             finishedTrack = _currentTrack;
             finishedSecs = (int)Math.Max(0, _currentDurationSec);
 
@@ -472,6 +499,7 @@ public sealed class BassGaplessEngine : IDisposable
         // 所有 UI 事件投递到线程池，绝不阻塞原生音频混音线程
         ThreadPool.QueueUserWorkItem(_ =>
         {
+            if (completedGeneration != PlaybackGeneration || _disposed) return;
             if (finishedTrack != null)
                 TrackFinished?.Invoke(finishedTrack, finishedSecs);
 
@@ -514,6 +542,7 @@ public sealed class BassGaplessEngine : IDisposable
         int oldCur;
         lock (_lock)
         {
+            ++_playGeneration;
             _isPlaying = false;
             oldCur = _currentHandle;
             _currentHandle = 0;
@@ -533,6 +562,7 @@ public sealed class BassGaplessEngine : IDisposable
         int oldNext;
         lock (_lock)
         {
+            ++_preloadGeneration;
             oldNext = _nextHandle;
             _nextHandle = 0;
             _nextTrack = null;
