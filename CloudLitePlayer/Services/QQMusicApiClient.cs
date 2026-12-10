@@ -1826,7 +1826,7 @@ public sealed class QQMusicApiClient : IDisposable
         }
     }
 
-    // ---------- 首页推荐 / 新歌 / 漫游 / 榜单（匿名即可用） ----------
+    // ---------- 首页推荐 / 新歌 / 榜单（匿名即可用） ----------
 
     /// <summary>公开位信封：匿名也能调；已登录时自动带上票据，拿到的是个性化内容。</summary>
     private Dictionary<string, object?> PublicEnvelope(string module, string method, object param)
@@ -1952,83 +1952,6 @@ public sealed class QQMusicApiClient : IDisposable
         {
             using var doc = await PostPublicAsync("newsong.NewSongServer", "get_new_song_info",
                 new Dictionary<string, object?> { ["type"] = type }, ct);
-
-            foreach (var song in Children(doc.RootElement, "req_1", "data", "songlist"))
-            {
-                var track = MapSong(song);
-                if (track != null)
-                    result.Add(track);
-            }
-        }
-        catch
-        {
-        }
-
-        return result;
-    }
-
-    /// <summary>私人雷达：匿名也能拿到一批歌曲（每页 10 首，可按 mid 去重后无限翻页）。</summary>
-    public async Task<List<TrackItem>> GetRadarSongsAsync(int page = 1, IReadOnlyList<long>? seeds = null, CancellationToken ct = default)
-    {
-        var result = new List<TrackItem>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-
-        try
-        {
-            var param = new Dictionary<string, object?>
-            {
-                ["Page"] = page,
-                ["ReqType"] = 0,
-                ["FavSongs"] = Array.Empty<long>(),
-                ["EntranceSongs"] = seeds?.ToArray() ?? Array.Empty<long>()
-            };
-
-            using var doc = await PostPublicAsync("music.recommend.TrackRelationServer", "GetRadarSong", param, ct);
-
-            if (GetInt(doc.RootElement, "req_1", "code") != 0)
-                return result;
-
-            foreach (var wrap in Children(doc.RootElement, "req_1", "data", "VecSongs"))
-            {
-                if (!wrap.TryGetProperty("Track", out var t))
-                    continue;
-
-                var track = MapSong(t);
-                if (track == null || string.IsNullOrEmpty(track.ExternalId))
-                    continue;
-
-                if (seen.Add(track.ExternalId))
-                    result.Add(track);
-            }
-        }
-        catch
-        {
-        }
-
-        return result;
-    }
-
-    /// <summary>QQ 每日 30 首（需要登录态；未登录返回空列表，由上层降级）。</summary>
-    public async Task<List<TrackItem>> GetDailyRecommendAsync(CancellationToken ct = default)
-    {
-        var result = new List<TrackItem>();
-        if (!HasCookie)
-            return result;
-
-        try
-        {
-            using var doc = await PostPublicAsync("music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo",
-                new Dictionary<string, object?>
-                {
-                    ["dirid"] = 202,
-                    ["optype"] = 3,
-                    ["tag"] = 1,
-                    ["userinfo"] = 0,
-                    ["pic_dpi"] = 300
-                }, ct);
-
-            if (GetInt(doc.RootElement, "req_1", "code") != 0)
-                return result;
 
             foreach (var song in Children(doc.RootElement, "req_1", "data", "songlist"))
             {

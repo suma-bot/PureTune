@@ -611,48 +611,6 @@ public partial class NeteaseApiClient : IDisposable
         }
     }
 
-    public async Task<List<TrackItem>> GetPersonalFmAsync(CancellationToken ct = default)
-    {
-        var list = new List<TrackItem>();
-        try
-        {
-            using var doc = await PostWeApiAsync("/weapi/v1/radio/get", new { }, ct);
-            if (doc.RootElement.TryGetProperty("data", out var arr) && arr.ValueKind == JsonValueKind.Array)
-            {
-                int idx = 1;
-                foreach (var s in arr.EnumerateArray())
-                {
-                    if (s.ValueKind == JsonValueKind.Object)
-                        list.Add(ParseTrack(s, idx++));
-                }
-            }
-        }
-        catch { }
-
-        // Fallback to personalized new songs if guest/unlogged FM returns empty
-        if (list.Count == 0)
-            return await GetPersonalizedNewSongsAsync(10, ct);
-
-        return list;
-    }
-
-    public async Task<List<TrackItem>> GetDailyRecommendSongsAsync(CancellationToken ct = default)
-    {
-        var list = new List<TrackItem>();
-        using var doc = await PostWeApiAsync("/weapi/v3/discovery/recommend/songs", new { }, ct);
-        if (doc.RootElement.TryGetProperty("data", out var data) &&
-            data.TryGetProperty("dailySongs", out var songs) &&
-            songs.ValueKind == JsonValueKind.Array)
-        {
-            int idx = 1;
-            foreach (var s in songs.EnumerateArray())
-            {
-                list.Add(ParseTrack(s, idx++));
-            }
-        }
-        return list;
-    }
-
     public async Task<List<TrackItem>> GetPlaylistTracksAsync(long playlistId, CancellationToken ct = default)
     {
         using var doc = await PostWeApiAsync("/weapi/v6/playlist/detail", new { id = playlistId, n = 1000, s = 8 }, ct);

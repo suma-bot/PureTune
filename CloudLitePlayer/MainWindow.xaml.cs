@@ -92,7 +92,6 @@ public partial class MainWindow : Window
     // 上千首歌逐个 Add 会触发上千次 CollectionChanged，切页时肉眼可见地卡。
     private List<TrackItem> _currentTracks = [];
     private List<TrackItem> _allTracksInView = [];
-    private List<TrackItem> _dailyPreviewTracks = [];
     private List<TrackItem> _currentArtistAllHotSongs = [];
     private AlbumItem? _currentArtistLatestAlbum;
     private long _currentArtistId;
@@ -117,8 +116,6 @@ public partial class MainWindow : Window
     private bool _isNavigatingBack;
     private int _sidebarLoadingGen;
     private bool _isSidebarLoading;
-    private bool _isRoamingMode;
-    private bool _isFetchingRoamBatch;
     private List<LyricLine> _lyrics = [];
     private readonly LyricDisplayState _lyricDisplayState = new();
     private bool _lyricsBound;
@@ -380,8 +377,6 @@ public partial class MainWindow : Window
         string[] weekDays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
         string dateLabel = $"{now.Month}月{now.Day}日 {weekDays[(int)now.DayOfWeek]}";
         DiscoverDateText.Text = dateLabel;
-        DailyBannerDateLabel.Text = $"{dateLabel} · 每天 6:00 更新";
-        DailyWatermarkDay.Text = $"{now.Month}/{now.Day}";
 
         string hello = now.Hour switch
         {
@@ -815,9 +810,6 @@ public partial class MainWindow : Window
 
             if (list.Count == 0 && news.Count == 0)
                 ShowToast("QQ 音乐推荐内容暂时取不到，检查一下网络");
-
-            // 首页顶部的「每日推荐」横幅也要跟着换成 QQ 的数据
-            _ = LoadDailyBannerPreviewAsync();
         }
         catch (Exception ex)
         {
@@ -1017,7 +1009,6 @@ public partial class MainWindow : Window
             if (!IsCurrent()) return;
             _likedSongIds = liked;
             SyncLikedFlags(_allTracksInView);
-            _ = LoadDailyBannerPreviewAsync();
             await avatarTask;
         }
         else
@@ -1037,46 +1028,24 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task LoadDailyBannerPreviewAsync()
+    private void UpdateNavIndicators()
     {
-        try
+        if (NavDiscoverBtn == null) return;
+        var selected = IsMixedView ? NavMixedBtn : _activeViewKey switch
         {
-            List<TrackItem> tracks;
-            var source = _activeSource;
-            var cacheKey = DailyKey(source);
-            if (source == MusicSource.QQ)
-            {
-                tracks = await _qq.GetDailyRecommendAsync();
-                if (tracks.Count == 0) tracks = await _qq.GetChartSongsAsync(26, 0, 12);
-                if (tracks.Count == 0) return;
-                tracks = tracks.Take(12).ToList();
-            }
-            else
-            {
-                tracks = await _api.GetDailyRecommendSongsAsync();
-                if (tracks.Count == 0) return;
-            }
-
-            if (_activeSource != source || cacheKey != DailyKey(source)) return;
-            _dailyPreviewTracks = tracks;
-            CachePlaylistInMemory(cacheKey, tracks);
-            _ = Task.Run(() => LocalCacheService.SavePlaylistTracks(cacheKey, tracks));
-
-            DailyBannerSubText.Text = $"{string.Join("、", tracks.Take(3).Select(t => t.Artists))} 等 {tracks.Count} 首";
-            if (tracks.Count > 0) DailyPreview1.Text = $"01   {tracks[0].Name} - {tracks[0].Artists}";
-            if (tracks.Count > 1) DailyPreview2.Text = $"02   {tracks[1].Name} - {tracks[1].Artists}";
-            if (tracks.Count > 2) DailyPreview3.Text = $"03   {tracks[2].Name} - {tracks[2].Artists}";
-
-            var front = await _imageCache.GetImageAsync(tracks[0].CoverUrl, 200);
-            if (cacheKey != DailyKey(_activeSource)) return;
-            if (front != null) DailyCoverFront.Source = front;
-            if (tracks.Count > 1)
-            {
-                var back = await _imageCache.GetImageAsync(tracks[1].CoverUrl, 200);
-                if (cacheKey == DailyKey(_activeSource) && back != null) DailyCoverBack.Source = back;
-            }
+            "discover" => NavDiscoverBtn,
+            CloudViewKey => NavCloudBtn,
+            _ => null
+        };
+        foreach (var button in new[] { NavDiscoverBtn, NavCloudBtn, NavMixedBtn })
+            button.FontWeight = button == selected ? FontWeights.SemiBold : FontWeights.Normal;
+        if (!IsMixedView && _activeViewKey != CloudViewKey)
+        {
+            CancelLibraryRequest();
+            LibraryTools.Visibility = LibraryNotice.Visibility = Visibility.Collapsed;
+            TrackTableHeader.Visibility = Visibility.Visible;
+            TracksListBox.Tag = null;
         }
-        catch { }
     }
 
     private async void UserCard_Click(object sender, MouseButtonEventArgs e) => await OpenAccountActionAsync();
@@ -1189,28 +1158,6 @@ public partial class MainWindow : Window
         NavDiscover_Click(this, new RoutedEventArgs());
     }
 
-    /// <summary>左侧导航的选中态：当前页面所在的条目亮起左侧竖条并加粗，其余保持常态。</summary>
-    private void UpdateNavIndicators()
-    {
-        if (NavDiscoverBtn == null) return;
-        var selected = _isLyricsViewOpen ? NavRoamBtn : IsMixedView ? NavMixedBtn : _activeViewKey switch
-        {
-            "discover" => NavDiscoverBtn,
-            var key when key.StartsWith("daily_", StringComparison.Ordinal) => NavDailyBtn,
-            CloudViewKey => NavCloudBtn,
-            _ => null
-        };
-        foreach (var button in new[] { NavDiscoverBtn, NavDailyBtn, NavRoamBtn, NavCloudBtn, NavMixedBtn })
-            button.FontWeight = button == selected ? FontWeights.SemiBold : FontWeights.Normal;
-        if (!IsMixedView && _activeViewKey != CloudViewKey)
-        {
-            CancelLibraryRequest();
-            LibraryTools.Visibility = LibraryNotice.Visibility = Visibility.Collapsed;
-            TrackTableHeader.Visibility = Visibility.Visible;
-            TracksListBox.Tag = null;
-        }
-    }
-
     private async Task LoadDiscoverAsync()
     {
         SearchSuggestPopup.IsOpen = false;
@@ -1248,51 +1195,10 @@ public partial class MainWindow : Window
         await RefreshDiscoverInBackgroundAsync(showSpinner: _discoverPlaylists.Count == 0);
     }
 
-    private void DailyBanner_Click(object sender, MouseButtonEventArgs e)
-    {
-        NavDaily_Click(this, new RoutedEventArgs());
-    }
-
-    private async void DailyBannerPlay_Click(object sender, RoutedEventArgs e)
-    {
-        e.Handled = true;
-        var source = _activeSource;
-        if (source == MusicSource.Netease && !_api.CurrentUser.IsLoggedIn)
-        {
-            ShowToast("请先扫码登录查看每日推荐");
-            await PromptNeteaseLoginAsync();
-            return;
-        }
-
-        List<TrackItem> tracks;
-        try
-        {
-            tracks = _dailyPreviewTracks.Count > 0
-                ? _dailyPreviewTracks
-                : source == MusicSource.QQ ? await _qq.GetDailyRecommendAsync() : await _api.GetDailyRecommendSongsAsync();
-            if (source == MusicSource.QQ && tracks.Count == 0) tracks = await _qq.GetChartSongsAsync(26, 0, 50);
-            if (_activeSource != source) return;
-        }
-        catch (Exception ex)
-        {
-            ShowToast($"获取每日推荐失败：{ex.Message}");
-            return;
-        }
-
-        if (tracks.Count > 0)
-        {
-            _isRoamingMode = false;
-            _queueSourceName = _activeSource == MusicSource.QQ ? "QQ 音乐每日推荐" : "每日推荐";
-            SetPlaybackQueue(tracks, tracks[0]);
-            await PlayTrackAsync(tracks[0]);
-        }
-    }
-
     private async void NewSongCard_Click(object sender, MouseButtonEventArgs e)
     {
         if (sender is FrameworkElement fe && fe.Tag is TrackItem track)
         {
-            _isRoamingMode = false;
             _queueSourceName = _activeSource == MusicSource.QQ ? "QQ 音乐新歌速递" : "新歌速递";
             SetPlaybackQueue(_newSongs, track);
             await PlayTrackAsync(track);
@@ -1305,191 +1211,8 @@ public partial class MainWindow : Window
         await LoadDiscoverAsync();
     }
 
-    private async void NavDaily_Click(object sender, RoutedEventArgs e)
-    {
-        await OpenDailyRecommendAsync();
-    }
-
-    private async void NavRoam_Click(object sender, RoutedEventArgs e)
-    {
-        SearchSuggestPopup.IsOpen = false;
-        UserPlaylistsList.SelectedItem = null;
-
-        // If already in roaming mode with an active track, jump straight back to its lyrics view
-        if (_isRoamingMode && _player.CurrentTrack != null)
-        {
-            OpenLyricsView_Click(this, new RoutedEventArgs());
-            return;
-        }
-
-        if (_activeSource == MusicSource.QQ)
-        {
-            await StartQQRoamAsync();
-            return;
-        }
-
-        _isRoamingMode = true;
-        ShowToast("正在开启私人漫游...");
-
-        try
-        {
-            var tracks = await _api.GetPersonalFmAsync();
-            if (tracks.Count == 0)
-            {
-                ShowToast("暂时无法获取漫游歌曲，请检查网络");
-                return;
-            }
-
-            SyncLikedFlags(tracks);
-            _player.Mode = PlayMode.Sequential;
-            _queueSourceName = "歌曲漫游";
-            SetPlaybackQueue(tracks, tracks[0]);
-
-            // Open immersive lyrics view immediately and start playing!
-            OpenLyricsView_Click(this, new RoutedEventArgs());
-            await PlayTrackAsync(tracks[0]);
-
-            // Pre-fetch one extra batch in background for endless seamless roaming
-            _ = FetchMoreRoamTracksIfNeededAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowToast($"开启漫游失败：{ex.Message}");
-        }
-    }
-
-    private async Task FetchMoreRoamTracksIfNeededAsync()
-    {
-        if (!_isRoamingMode || _isFetchingRoamBatch || _player.RemainingCount > 2)
-            return;
-
-        _isFetchingRoamBatch = true;
-        var roamRevision = _player.QueueRevision;
-        var roamSource = _player.CurrentTrack?.Source ?? _activeSource;
-        try
-        {
-            var more = await GetMoreRoamTracksAsync(roamSource);
-            if (more.Count > 0 && _isRoamingMode && _player.QueueRevision == roamRevision)
-            {
-                SyncLikedFlags(more);
-                _player.AppendToQueue(more);
-            }
-        }
-        catch { }
-        finally
-        {
-            _isFetchingRoamBatch = false;
-        }
-    }
-
-    /// <summary>QQ 漫游的翻页游标（雷达接口每页 10 首）。</summary>
-    private int _qqRoamPage = 1;
-
-    /// <summary>按当前漫游音源取下一批漫游歌曲。</summary>
-    private async Task<List<TrackItem>> GetMoreRoamTracksAsync(MusicSource source)
-    {
-        if (source == MusicSource.QQ)
-        {
-            _qqRoamPage++;
-            var songs = await _qq.GetRadarSongsAsync(_qqRoamPage);
-
-            // 同一批里可能有重复，队列里已经有的就不再追加
-            var existing = _player.Queue.Select(t => t.ExternalId).ToHashSet(StringComparer.Ordinal);
-            return songs.Where(s => !existing.Contains(s.ExternalId)).ToList();
-        }
-
-        return await _api.GetPersonalFmAsync();
-    }
-
-    /// <summary>QQ 音源的漫游：雷达接口匿名也能源源不断地给歌。</summary>
-    private async Task StartQQRoamAsync()
-    {
-        _isRoamingMode = true;
-        ShowToast("正在开启 QQ 音乐漫游...");
-
-        try
-        {
-            _qqRoamPage = 1;
-            var tracks = await _qq.GetRadarSongsAsync(1);
-            if (tracks.Count == 0)
-            {
-                _isRoamingMode = false;
-                ShowToast("暂时无法获取 QQ 音乐漫游歌曲，请检查网络");
-                return;
-            }
-
-            SyncLikedFlags(tracks);
-            _player.Mode = PlayMode.Sequential;
-            _queueSourceName = "QQ 音乐漫游";
-            SetPlaybackQueue(tracks, tracks[0]);
-
-            OpenLyricsView_Click(this, new RoutedEventArgs());
-            await PlayTrackAsync(tracks[0]);
-
-            _ = FetchMoreRoamTracksIfNeededAsync();
-        }
-        catch (Exception ex)
-        {
-            _isRoamingMode = false;
-            ShowToast($"开启漫游失败：{ex.Message}");
-        }
-    }
-
-    private Task OpenDailyRecommendAsync() => OpenDailyForAsync(_activeSource);
-
     private string AccountScope(MusicSource source) => source == MusicSource.QQ ? $"qq_{_qq.LibraryScope}" : $"ne_{_api.CurrentUser.UserId}";
-    private string DailyKey(MusicSource source) => $"daily_{AccountScope(source)}";
     private string PlaylistCacheKey(PlaylistItem pl) => $"pl_{AccountScope(pl.Source)}_{pl.Id}";
-
-    private async Task OpenDailyForAsync(MusicSource source)
-    {
-        SearchSuggestPopup.IsOpen = false;
-        UserPlaylistsList.SelectedItem = null;
-        bool qq = source == MusicSource.QQ;
-        if (!qq && !_api.CurrentUser.IsLoggedIn)
-        {
-            await PromptNeteaseLoginAsync();
-            if (!_api.CurrentUser.IsLoggedIn) return;
-        }
-        PushNavAction(() => OpenDailyForAsync(source));
-        var key = _activeViewKey = DailyKey(source);
-        _currentSourcePlaylistId = 0;
-        UpdateNavIndicators();
-        ShowTrackView(qq ? "QQ 音乐每日推荐" : "每日推荐", "根据你的音乐口味每日更新");
-        bool Current() => _activeViewKey == key && DailyKey(source) == key;
-        var cache = await GetCachedTracksAsync(key);
-        if (!Current()) return;
-        bool hasCache = cache is { Count: > 0 };
-        int loading = 0;
-        if (hasCache)
-        {
-            ReplaceCurrentTracks(cache!, animateReveal: true);
-            ViewSubtitleText.Text = $"上次为你推荐 {cache!.Count} 首歌曲";
-        }
-        else { BeginTrackListSkeleton(); loading = BeginLoading(); }
-        try
-        {
-            var tracks = qq ? await _qq.GetDailyRecommendAsync() : await _api.GetDailyRecommendSongsAsync();
-            if (!Current()) return;
-            bool chart = qq && tracks.Count == 0;
-            if (chart) tracks = await _qq.GetChartSongsAsync(26, 0, 50);
-            if (!Current()) return;
-            if (tracks.Count == 0)
-            {
-                if (!hasCache) { EndTrackListSkeleton(); ViewSubtitleText.Text = "暂时没有推荐歌曲"; }
-                return;
-            }
-            CachePlaylistInMemory(key, tracks);
-            _ = Task.Run(() => LocalCacheService.SavePlaylistTracks(key, tracks));
-            ReplaceCurrentTracks(tracks, animateReveal: !hasCache);
-            ViewSubtitleText.Text = chart ? "暂无个人推荐，先听听 QQ 音乐热歌榜" : $"今日为你推荐 {tracks.Count} 首歌曲";
-        }
-        catch (Exception ex)
-        {
-            if (Current()) { EndTrackListSkeleton(); ShowToast($"获取每日推荐失败：{ex.Message}"); }
-        }
-        finally { if (loading != 0) EndLoading(loading); }
-    }
 
     private async void NavStats_Click(object sender, RoutedEventArgs e)
     {
@@ -2151,7 +1874,6 @@ public partial class MainWindow : Window
     private async void ArtistPlayTop_Click(object sender, RoutedEventArgs e)
     {
         if (_currentArtistAllHotSongs.Count == 0) return;
-        _isRoamingMode = false;
         _queueSourceName = string.IsNullOrWhiteSpace(_currentArtistName)
             ? "歌手热门歌曲"
             : $"{_currentArtistName} · 热门歌曲";
@@ -2265,7 +1987,6 @@ public partial class MainWindow : Window
     {
         if (sender is FrameworkElement fe && fe.Tag is TrackItem track)
         {
-            _isRoamingMode = false;
             _queueSourceName = string.IsNullOrWhiteSpace(_currentArtistName)
                 ? "歌手热门歌曲"
                 : $"{_currentArtistName} · 热门歌曲";
@@ -2485,7 +2206,6 @@ public partial class MainWindow : Window
         SearchSuggestPopup.IsOpen = false;
         if (sender is FrameworkElement fe && fe.Tag is TrackItem song)
         {
-            _isRoamingMode = false;
             _queueSourceName = "搜索联想";
             SetPlaybackQueue([song], song);
             await PlayTrackAsync(song);
@@ -2544,7 +2264,6 @@ public partial class MainWindow : Window
         _discoverPlaylistsRow2.Clear();
         _topLists.Clear();
         _newSongs.Clear();
-        _dailyPreviewTracks.Clear();
         _userPlaylists.Clear();
         _collectedAlbums.Clear();
         DiscoverRow2Section.Visibility = Visibility.Collapsed;
@@ -2578,8 +2297,7 @@ public partial class MainWindow : Window
             // 并行拉取新音源首页推荐 + 侧边栏账号歌单，缩短切换等待
             var discoverTask = RefreshDiscoverInBackgroundAsync(showSpinner: false);
             var accountTask = RefreshAccountPanelAsync(sidebarLoadingGen: sidebarGen);
-            var dailyTask = LoadDailyBannerPreviewAsync();
-            await Task.WhenAll(discoverTask, accountTask, dailyTask);
+            await Task.WhenAll(discoverTask, accountTask);
         }
         catch
         {
@@ -3523,7 +3241,6 @@ public partial class MainWindow : Window
         if (IsTrackBatchMode) return;
         if (TracksListBox.SelectedItem is TrackItem track)
         {
-            _isRoamingMode = false;
             _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
             SetPlaybackQueue(QueueSourceFor([track]), track, mixed: IsMixedListView);
             await PlayTrackAsync(track);
@@ -3535,7 +3252,6 @@ public partial class MainWindow : Window
         e.Handled = true;
         if (sender is FrameworkElement fe && fe.Tag is TrackItem track)
         {
-            _isRoamingMode = false;
             _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
             TracksListBox.SelectedItem = track;
             SetPlaybackQueue(QueueSourceFor([track]), track, mixed: IsMixedListView);
@@ -3724,7 +3440,6 @@ public partial class MainWindow : Window
             return;
         // 列表被过滤时从“看得见的第一首”开始，但队列仍是完整列表
         var first = _currentTracks.Count > 0 ? _currentTracks[0] : source[0];
-        _isRoamingMode = false;
         _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
         SetPlaybackQueue(source, first, mixed: IsMixedListView);
         await PlayTrackAsync(first);
@@ -3744,7 +3459,6 @@ public partial class MainWindow : Window
             BigPlayModeIcon.Fill = Brushes.White;
         }
         var picked = source[Random.Shared.Next(source.Count)];
-        _isRoamingMode = false;
         _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
         SetPlaybackQueue(source, picked, mixed: IsMixedListView);
         await PlayTrackAsync(picked);
@@ -3880,8 +3594,6 @@ public partial class MainWindow : Window
             UpdateQualityBadgeTexts();
 
             _player.PlayUrl(track, url, isLocalFile: false, fadeInMs: 0);
-            if (_isRoamingMode)
-                _ = FetchMoreRoamTracksIfNeededAsync();
 
             // 封面/歌词失败绝不该变成未处理异常
             await Task.WhenAll(artworkTask, lyricsTask);
@@ -3966,8 +3678,6 @@ public partial class MainWindow : Window
 
             var artworkTask = LoadArtworkAndAmbientAsync(track, ct);
             var lyricsTask = LoadLyricsAsync(track, ct);
-            if (_isRoamingMode)
-                _ = FetchMoreRoamTracksIfNeededAsync();
 
             await Task.WhenAll(artworkTask, lyricsTask);
         }
@@ -4841,10 +4551,6 @@ public partial class MainWindow : Window
                 QueuePanel.Background = FreezeBrush(Color.FromArgb(248, 255, 255, 255));
                 PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(232, 255, 255, 255));
                 TopPlayerBarBorder.BorderBrush = FreezeBrush(Color.FromArgb(24, 0, 0, 0));
-                ApplyDailyBannerPalette(
-                    Color.FromRgb(245, 245, 247), Color.FromRgb(243, 243, 246), Color.FromRgb(240, 240, 244),
-                    Color.FromArgb(24, 51, 94, 234),
-                    Color.FromArgb(16, 0, 0, 0), Color.FromArgb(4, 0, 0, 0));
                 ApplyShellTextContrast(isLight: true, accent: Color.FromRgb(51, 94, 234), isPureNeutral: true);
                 break;
 
@@ -4857,10 +4563,6 @@ public partial class MainWindow : Window
                 QueuePanel.Background = FreezeBrush(Color.FromArgb(248, 255, 255, 255));
                 PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(232, 255, 255, 255));
                 TopPlayerBarBorder.BorderBrush = FreezeBrush(Color.FromArgb(24, 0, 0, 0));
-                ApplyDailyBannerPalette(
-                    Color.FromRgb(245, 245, 247), Color.FromRgb(244, 244, 246), Color.FromRgb(241, 241, 244),
-                    Color.FromArgb(22, 250, 45, 72),
-                    Color.FromArgb(16, 0, 0, 0), Color.FromArgb(4, 0, 0, 0));
                 ApplyShellTextContrast(isLight: true, accent: Color.FromRgb(250, 45, 72), isPureNeutral: true);
                 break;
 
@@ -4873,10 +4575,6 @@ public partial class MainWindow : Window
                 QueuePanel.Background = FreezeBrush(Color.FromArgb(248, 250, 249, 246));
                 PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(234, 252, 251, 248));
                 TopPlayerBarBorder.BorderBrush = FreezeBrush(Color.FromArgb(24, 28, 24, 20));
-                ApplyDailyBannerPalette(
-                    Color.FromRgb(243, 241, 236), Color.FromRgb(240, 238, 232), Color.FromRgb(237, 234, 228),
-                    Color.FromArgb(24, 184, 107, 53),
-                    Color.FromArgb(16, 28, 24, 20), Color.FromArgb(4, 28, 24, 20));
                 ApplyShellTextContrast(isLight: true, accent: Color.FromRgb(184, 107, 53), isPureNeutral: false);
                 break;
 
@@ -4889,10 +4587,6 @@ public partial class MainWindow : Window
                 QueuePanel.Background = FreezeBrush(Color.FromArgb(244, 30, 30, 33));
                 PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(222, 36, 36, 39));
                 TopPlayerBarBorder.BorderBrush = FreezeBrush(Color.FromArgb(32, 255, 255, 255));
-                ApplyDailyBannerPalette(
-                    Color.FromRgb(36, 36, 39), Color.FromRgb(33, 33, 36), Color.FromRgb(30, 30, 33),
-                    Color.FromArgb(34, 79, 117, 255),
-                    Color.FromArgb(22, 255, 255, 255), Color.FromArgb(5, 255, 255, 255));
                 ApplyShellTextContrast(isLight: false, accent: Color.FromRgb(79, 117, 255), isPureNeutral: true);
                 break;
 
@@ -4905,10 +4599,6 @@ public partial class MainWindow : Window
                 QueuePanel.Background = FreezeBrush(Color.FromArgb(246, 14, 14, 16));
                 PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(224, 18, 18, 20));
                 TopPlayerBarBorder.BorderBrush = FreezeBrush(Color.FromArgb(36, 255, 255, 255));
-                ApplyDailyBannerPalette(
-                    Color.FromRgb(20, 20, 22), Color.FromRgb(16, 16, 18), Color.FromRgb(13, 13, 15),
-                    Color.FromArgb(36, 250, 45, 72),
-                    Color.FromArgb(20, 255, 255, 255), Color.FromArgb(4, 255, 255, 255));
                 ApplyShellTextContrast(isLight: false, accent: Color.FromRgb(250, 45, 72), isPureNeutral: true);
                 break;
 
@@ -4928,24 +4618,9 @@ public partial class MainWindow : Window
                 QueuePanel.Background = FreezeBrush(Color.FromArgb(236, 20, 20, 24));
                 PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(178, 24, 24, 28));
                 TopPlayerBarBorder.BorderBrush = FreezeBrush(Color.FromArgb(52, 255, 255, 255));
-                ApplyDailyBannerPalette(
-                    Color.FromRgb(30, 30, 38), Color.FromRgb(24, 24, 32), Color.FromRgb(20, 20, 26),
-                    Color.FromArgb(56, p.Primary.R, p.Primary.G, p.Primary.B),
-                    Color.FromArgb(24, 255, 255, 255), Color.FromArgb(5, 255, 255, 255));
                 ApplyShellTextContrast(isLight: false, accent: Color.FromRgb(250, 45, 72), isPureNeutral: false);
                 break;
         }
-    }
-
-    private void ApplyDailyBannerPalette(Color bg1, Color bg2, Color bg3, Color orb1, Color wm1, Color wm2)
-    {
-        var dur = TimeSpan.FromMilliseconds(380);
-        DailyBannerBg1.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(bg1, dur));
-        DailyBannerBg2.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(bg2, dur));
-        DailyBannerBg3.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(bg3, dur));
-        DailyBannerOrb1.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(orb1, dur));
-        DailyBannerWatermark1.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(wm1, dur));
-        DailyBannerWatermark2.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(wm2, dur));
     }
 
     private void ApplyShellTextContrast(bool isLight, Color accent, bool isPureNeutral = true)
@@ -6065,12 +5740,6 @@ public partial class MainWindow : Window
     private void FloatingGlass_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateGlassBackdropRects);
-    }
-
-    private void DailyBannerClipHost_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (DailyBannerClip != null && e.NewSize.Width > 0 && e.NewSize.Height > 0)
-            DailyBannerClip.Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height);
     }
 
     private void Window_SizeChanged(object sender, SizeChangedEventArgs e)

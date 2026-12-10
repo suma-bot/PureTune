@@ -450,122 +450,6 @@
                             <TextBlock x:Name="DiscoverGreetingText" Text="晚上好" FontSize="28" FontWeight="Bold"
                                        Foreground="{DynamicResource ThemeTextPrimary}" Margin="0,2,0,16"/>
 
-                            <!-- Daily Recommend Minimalist Editorial Card (Pure neutral surface + subtle single-hue wash, zero rainbow blobs) -->
-                            <Border x:Name="DailyBannerCard" CornerRadius="20" Height="174" Margin="0,0,0,26" Cursor="Hand"
-                                    BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1" MouseLeftButtonUp="DailyBanner_Click">
-                                <Border.Background>
-                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.9">
-                                        <GradientStop x:Name="DailyBannerBg1" Color="#F5F5F7" Offset="0"/>
-                                        <GradientStop x:Name="DailyBannerBg2" Color="#F2F2F5" Offset="0.55"/>
-                                        <GradientStop x:Name="DailyBannerBg3" Color="#EFEFF3" Offset="1"/>
-                                    </LinearGradientBrush>
-                                </Border.Background>
-                                <Grid x:Name="DailyBannerClipHost" SizeChanged="DailyBannerClipHost_SizeChanged">
-                                    <Grid.Clip>
-                                        <RectangleGeometry x:Name="DailyBannerClip" Rect="0,0,900,172" RadiusX="19" RadiusY="19"/>
-                                    </Grid.Clip>
-                                    <!-- Single Restrained Corner Light Wash (Matches active accent, zero conflicting rainbow orbs) -->
-                                    <Ellipse Width="360" Height="360" HorizontalAlignment="Right" VerticalAlignment="Top"
-                                             Margin="0,-160,-80,0" IsHitTestVisible="False">
-                                        <Ellipse.Fill>
-                                            <RadialGradientBrush>
-                                                <GradientStop x:Name="DailyBannerOrb1" Color="#18335EEA" Offset="0"/>
-                                                <GradientStop Color="#00335EEA" Offset="1"/>
-                                            </RadialGradientBrush>
-                                        </Ellipse.Fill>
-                                    </Ellipse>
-
-                                    <!-- Editorial Month/Day Subtle Neutral Watermark (e.g. 12/9) -->
-                                    <TextBlock x:Name="DailyWatermarkDay" Text="12/9" FontSize="128" FontWeight="ExtraBold"
-                                               HorizontalAlignment="Center" VerticalAlignment="Center"
-                                               Margin="-56,-4,0,0" IsHitTestVisible="False">
-                                        <TextBlock.Foreground>
-                                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                                <GradientStop x:Name="DailyBannerWatermark1" Color="#10000000" Offset="0"/>
-                                                <GradientStop x:Name="DailyBannerWatermark2" Color="#03000000" Offset="1"/>
-                                            </LinearGradientBrush>
-                                        </TextBlock.Foreground>
-                                    </TextBlock>
-
-                                    <Grid Margin="26,20">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.25*"/>
-                                            <ColumnDefinition Width="1.15*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-
-                                        <!-- Left: Title + Subtitle + Play Pill -->
-                                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                            <Border HorizontalAlignment="Left" Background="{DynamicResource ThemeAccentSoftBrush}" CornerRadius="9" Padding="9,2.5" Margin="0,0,0,7">
-                                                <TextBlock x:Name="DailyBannerDateLabel" Text="每日 6:00 更新" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource ThemeAccentBrush}"/>
-                                            </Border>
-                                            <TextBlock Text="每日推荐" FontSize="26" FontWeight="Bold" Foreground="{DynamicResource ThemeTextPrimary}" Margin="0,0,0,4"/>
-                                            <TextBlock x:Name="DailyBannerSubText" Text="根据你的音乐口味每日定制" FontSize="12"
-                                                       Foreground="{DynamicResource ThemeTextSecondary}" TextTrimming="CharacterEllipsis"/>
-                                            <Button HorizontalAlignment="Left" Margin="0,13,0,0" Padding="18,7.5"
-                                                    Background="{DynamicResource ThemeAccentBrush}" Foreground="#FFFFFFFF" Cursor="Hand"
-                                                    Click="DailyBannerPlay_Click">
-                                                <Button.Template>
-                                                    <ControlTemplate TargetType="Button">
-                                                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="16" Padding="{TemplateBinding Padding}">
-                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                                <Viewbox Width="10" Height="10" Margin="0,0,6,0">
-                                                                    <Path Data="{StaticResource IconPlayGeometry}" Fill="#FFFFFFFF" Stretch="Uniform"/>
-                                                                </Viewbox>
-                                                                <TextBlock Text="播放" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
-                                                            </StackPanel>
-                                                        </Border>
-                                                        <ControlTemplate.Triggers>
-                                                            <Trigger Property="IsMouseOver" Value="True">
-                                                                <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
-                                                            </Trigger>
-                                                        </ControlTemplate.Triggers>
-                                                    </ControlTemplate>
-                                                </Button.Template>
-                                            </Button>
-                                        </StackPanel>
-
-                                        <!-- Middle: Top 3 Preview Tracks -->
-                                        <StackPanel x:Name="DailyPreviewTracksPanel" Grid.Column="1" VerticalAlignment="Center" Margin="18,0">
-                                            <TextBlock x:Name="DailyPreview1" Text="01  登录网易云查看今日专属推荐" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis" Margin="0,0,0,9"/>
-                                            <TextBlock x:Name="DailyPreview2" Text="02  探索为你定制的新鲜旋律" FontSize="12.5" Foreground="{DynamicResource ThemeTextSecondary}" TextTrimming="CharacterEllipsis" Margin="0,0,0,9"/>
-                                            <TextBlock x:Name="DailyPreview3" Text="03  点击即可一键播放全部" FontSize="12.5" Foreground="{DynamicResource ThemeTextSecondary}" Opacity="0.78" TextTrimming="CharacterEllipsis"/>
-                                        </StackPanel>
-
-                                        <!-- Right: Tilted Floating Vinyl-Style Stacked Album Artworks (True iOS R-Corners) -->
-                                        <Grid Grid.Column="2" Width="148" Height="126" VerticalAlignment="Center">
-                                            <Border Width="96" Height="96" CornerRadius="14" Background="#28FFFFFF"
-                                                    BorderBrush="#30FFFFFF" BorderThickness="1"
-                                                    HorizontalAlignment="Left" VerticalAlignment="Center" Margin="4,4,0,0"
-                                                    Opacity="0.82" RenderTransformOrigin="0.5,0.5">
-                                                <Border.RenderTransform>
-                                                    <RotateTransform Angle="-8"/>
-                                                </Border.RenderTransform>
-                                                <Grid>
-                                                    <Grid.Clip>
-                                                        <RectangleGeometry Rect="0,0,94,94" RadiusX="13" RadiusY="13"/>
-                                                    </Grid.Clip>
-                                                    <Image x:Name="DailyCoverBack" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
-                                                </Grid>
-                                            </Border>
-                                            <Border Width="114" Height="114" CornerRadius="16" Background="#32FFFFFF"
-                                                    BorderBrush="#48FFFFFF" BorderThickness="1"
-                                                    HorizontalAlignment="Right" VerticalAlignment="Center">
-                                                <Border.Effect>
-                                                    <DropShadowEffect BlurRadius="18" ShadowDepth="6" Opacity="0.45" Color="#000000"/>
-                                                </Border.Effect>
-                                                <Grid>
-                                                    <Grid.Clip>
-                                                        <RectangleGeometry Rect="0,0,112,112" RadiusX="15" RadiusY="15"/>
-                                                    </Grid.Clip>
-                                                    <Image x:Name="DailyCoverFront" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
-                                                </Grid>
-                                            </Border>
-                                        </Grid>
-                                    </Grid>
-                                </Grid>
-                            </Border>
-
                             <!-- Carousel 1: Today's Recommended Playlists (Horizontal Smooth Scroll + Hover Scale) -->
                             <Grid Margin="2,0,0,10">
                                 <TextBlock Text="今日为你推荐" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center"/>
@@ -1586,10 +1470,6 @@
                     <StackPanel Grid.Row="3" Margin="0,0,0,12">
                         <Button x:Name="NavDiscoverBtn" Style="{StaticResource LibraryNavStyle}" Content="主页" Click="NavDiscover_Click"
                                 Tag="M12,3 A9,9 0 1 0 12,21 A9,9 0 1 0 12,3 Z M16.2,7.8 L10.4,10.4 L7.8,16.2 L13.6,13.6 Z"/>
-                        <Button x:Name="NavDailyBtn" Style="{StaticResource LibraryNavStyle}" Content="每日推荐" Click="NavDaily_Click"
-                                Tag="M4,6 H20 Q21,6 21,8 V18 Q21,20 19,20 H5 Q3,20 3,18 V8 Q3,6 4,6 Z M3,11 H21 M8,4 V8 M16,4 V8 M11,15 H13"/>
-                        <Button x:Name="NavRoamBtn" Style="{StaticResource LibraryNavStyle}" Content="歌曲漫游" Click="NavRoam_Click"
-                                Tag="M7,9 C1,9 1,15 7,15 C10,15 14,9 17,9 C23,9 23,15 17,15 C14,15 10,9 7,9 Z"/>
                         <Button x:Name="NavCloudBtn" Style="{StaticResource LibraryNavStyle}" Content="音乐云盘" Click="NavCloud_Click"
                                 Tag="M6.5,18 H17.5 A4,4 0 0 0 18,10 A6.2,6.2 0 0 0 6,9.8 A4.1,4.1 0 0 0 6.5,18 Z"/>
                         <Button x:Name="NavMixedBtn" Style="{StaticResource LibraryNavStyle}" Content="混合歌单" Click="NavMixed_Click"
@@ -3053,7 +2933,7 @@
                                         </Border>
                                     </WrapPanel>
                                     <Grid>
-                                        <TextBlock Text="PureTune v1.2.0 · .NET 10 Native WPF · BASS Gapless Engine" FontSize="11"
+                                        <TextBlock Text="PureTune v1.2.1 · .NET 10 Native WPF · BASS Gapless Engine" FontSize="11"
                                                    Foreground="{DynamicResource ThemeTextSecondary}" Opacity="0.76" VerticalAlignment="Center"/>
                                         <Button HorizontalAlignment="Right" VerticalAlignment="Center" Padding="6,2"
                                                 ToolTip="打开 GitHub 仓库：https://github.com/suma-bot/PureTune"

@@ -287,15 +287,11 @@ public partial class MainWindow
             _cloudUpload?.Cancel();
             if (_activeViewKey == CloudViewKey) _ = OpenCloudAsync(false);
         }
-        if (source == _activeSource)
+        if (source == _activeSource && _activeViewKey.StartsWith("pl_", StringComparison.Ordinal))
         {
-            _dailyPreviewTracks = [];
-            if (_activeViewKey.StartsWith("daily_", StringComparison.Ordinal) || _activeViewKey.StartsWith("pl_", StringComparison.Ordinal))
-            {
-                _navHistory.Clear();
-                _currentNavAction = null;
-                _ = LoadDiscoverAsync();
-            }
+            _navHistory.Clear();
+            _currentNavAction = null;
+            _ = LoadDiscoverAsync();
         }
         SyncLikedFlags(_allTracksInView);
     }
@@ -408,7 +404,6 @@ public partial class MainWindow
         }
         if (result.ShouldStartPlayback && result.FirstTrack is { } first)
         {
-            _isRoamingMode = false;
             _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
             _isMixedQueue = _player.HasMixedSources;
             if (_isQueueOpen) RefreshQueueList();

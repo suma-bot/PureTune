@@ -8,14 +8,13 @@ internal sealed partial class Coordinator
     readonly HashSet<string> _qqLikedExternalIds=[];readonly HashSet<long> _likedSongIds=[];
     (TrackKey Key,AudioQuality Quality,string Url,AudioQuality? ActualQuality,DateTime At,long AccountEpoch)? _prefetchedUrl;
     TrackKey? _actualQualityTrackId, _selectedTrackKey, _scrobbledTrackId; AudioQuality? _actualTrackQuality;
-    bool _isMixedQueue, _isRoamingMode=false;long _playbackEpoch,_neteaseAccountEpoch,_qqAccountEpoch,_qualityRequest;
+    bool _isMixedQueue;long _playbackEpoch,_neteaseAccountEpoch,_qqAccountEpoch,_qualityRequest;
     CancellationTokenSource? _playTrackCts;string _activeViewKey="";
     long AccountEpoch(MusicSource source)=>source==MusicSource.QQ?_qqAccountEpoch:_neteaseAccountEpoch;
     long _queuePlaylistId=0,_currentSourcePlaylistId=0;readonly List<TrackItem> _allTracksInView=[];
     void OnLibraryAccountChanged(MusicSource source){} Task ReportCurrentTrackDurationIfNeeded(){_ = _scrobbledTrackId;return Task.CompletedTask;}
     void OnTrackChanged(TrackItem track){} Task LoadArtworkAndAmbientAsync(TrackItem track,CancellationToken ct)=>Task.CompletedTask;
     Task LoadLyricsAsync(TrackItem track,CancellationToken ct)=>Task.CompletedTask;void UpdateQualityBadgeTexts(){}
-    Task FetchMoreRoamTracksIfNeededAsync()=>Task.CompletedTask;
     AudioQuality GetPreferredQuality(MusicSource source)=>AudioQuality.Standard;
     internal readonly List<string> Toasts=[];void ShowToast(string message)=>Toasts.Add(message);
     internal void Queue(IEnumerable<TrackItem> tracks,TrackItem selected,bool mixed=false)=>SetPlaybackQueue(tracks,selected,mixed);
