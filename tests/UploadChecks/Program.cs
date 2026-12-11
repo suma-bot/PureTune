@@ -51,6 +51,7 @@ try
     foreach (var response in new[]
     {
         "{\"code\":200,\"songId\":\"800\"}",
+        "{\"code\":200,\"needUpload\":true,\"songId\":\"\"}",
         "{\"code\":200,\"needUpload\":0,\"songId\":\"800\"}",
         "{\"code\":501,\"message\":\"file too large\"}",
         "{\"code\":301,\"message\":\"login expired\"}",
@@ -83,6 +84,14 @@ try
             await MustFail(() => f.Client.UploadCloudTrackAsync(f.FilePath));
             Assert(f.Service.Chunks == 0 && f.Service.PublishCalls == 0, "untrusted destination stop");
         });
+    await Run("opaque hex check songId and nosup-jd1 LBS node succeed", async () =>
+    {
+        using var f = await Fixture.Create(sandbox, 51);
+        f.Service.CheckResponse = "{\"code\":200,\"needUpload\":true,\"songId\":\"8024EEF1A4A300CB655049E1FC4723AE0B3CF87E04DBB7BF60FF7C42E5A6EE6FACE09F440FC8A9481F1E29C95841353D76A9D9C30F23027B85F3127C0D9100B2\"}";
+        f.Service.LbsNode = "http://nosup-jd1.127.net/";
+        await f.Client.UploadCloudTrackAsync(f.FilePath);
+        Assert(f.Service.Chunks == 1 && f.Service.PublishCalls == 1, "opaque songId and jd1 node");
+    });
     await Run("HTTP-only official LBS node is upgraded to HTTPS", async () =>
     {
         using var f = await Fixture.Create(sandbox, 51);
@@ -301,7 +310,7 @@ sealed class FakeService(string filePath, byte[] expected)
             Require(request.Method == HttpMethod.Get && !request.Headers.Contains("x-nos-token"), "LBS without upload token");
             return Json(JsonSerializer.Serialize(new { upload = new[] { LbsNode } }));
         }
-        Require(uri.Host == "nosup-hz1.127.net", "exact NOS origin");
+        Require(uri.Host is "nosup-hz1.127.net" or "nosup-jd1.127.net", "exact NOS origin");
         Require(request.Method == HttpMethod.Post && uri.AbsolutePath.StartsWith("/jd-musicrep-privatecloud-audio-public/", StringComparison.Ordinal), "upload path and method");
         Require(request.Headers.GetValues("x-nos-token").Single() == "offline-nos-token", "NOS token");
         Require(request.Content!.Headers.GetValues("Content-MD5").Single() == Convert.ToHexStringLower(MD5.HashData(expected)), "whole-file MD5");

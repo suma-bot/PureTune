@@ -100,7 +100,7 @@ public partial class NeteaseApiClient
             if (!root.TryGetProperty("needUpload", out var need) || need.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw new NeteaseCloudException("网易云未明确确认是否需要传输文件，上传已停止。");
             needUpload = need.GetBoolean();
-            checkSongId = RequiredCloudUploadId(root, "songId");
+            checkSongId = RequiredCloudUploadCheckSongId(root, "songId");
         }
         progress?.Report(10);
         var filename = Path.GetFileName(path);
@@ -184,6 +184,24 @@ public partial class NeteaseApiClient
         => root.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object
             ? result : throw new NeteaseCloudException("网易云未返回有效的上传令牌信息。");
 
+    private static string RequiredCloudUploadCheckSongId(JsonElement root, string name)
+    {
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value))
+        {
+            if (value.ValueKind == JsonValueKind.String)
+            {
+                var text = value.GetString();
+                if (!string.IsNullOrWhiteSpace(text) && text.Length <= 512 && !text.Any(char.IsControl))
+                    return text;
+            }
+            else if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number))
+            {
+                return number.ToString(CultureInfo.InvariantCulture);
+            }
+        }
+        throw new NeteaseCloudException("网易云上传响应缺少有效的歌曲或资源编号。");
+    }
+
     private static string RequiredCloudUploadId(JsonElement root, string name)
     {
         var number = CloudNumber(root, name);
@@ -203,12 +221,18 @@ public partial class NeteaseApiClient
             {
                 if (node.ValueKind != JsonValueKind.String ||
                     !Uri.TryCreate(node.GetString(), UriKind.Absolute, out var uri)) continue;
-                // Only the exact independently evidenced NOS host is trusted; never wildcard domains,
+                // Only exact independently evidenced NOS hosts are trusted; never wildcard domains,
                 // returned IPs, userinfo, arbitrary ports, paths, query strings or redirect targets.
-                if (uri.Host.Equals("nosup-hz1.127.net", StringComparison.OrdinalIgnoreCase) &&
+                var trustedHost = uri.Host.ToLowerInvariant() switch
+                {
+                    "nosup-hz1.127.net" => "nosup-hz1.127.net",
+                    "nosup-jd1.127.net" => "nosup-jd1.127.net",
+                    _ => null
+                };
+                if (trustedHost is not null &&
                     uri.Scheme is "http" or "https" && uri.IsDefaultPort &&
                     uri.UserInfo.Length == 0 && uri.AbsolutePath == "/" && uri.Query.Length == 0 && uri.Fragment.Length == 0)
-                    return new Uri("https://nosup-hz1.127.net/");
+                    return new Uri("https://" + trustedHost + "/");
             }
         throw new NeteaseCloudException("网易云未提供受信任的 HTTPS 上传节点，上传已停止。");
     }
