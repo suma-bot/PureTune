@@ -1,11 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><UseWPF>true</UseWPF><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../CloudLitePlayer/Models/MusicModels.cs" Link="Models/MusicModels.cs" />
-    <Compile Include="../../CloudLitePlayer/Models/TrackKey.cs" Link="Models/TrackKey.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/AudioPlayerService.cs" Link="Services/AudioPlayerService.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/BassGaplessEngine.cs" Link="Services/BassGaplessEngine.cs" />
-    <Compile Include="../../artifacts/playback-checks/ExtractedPlayback.cs" Link="ExtractedPlayback.cs" />
+    <Compile Include="../../CloudLitePlayer/Models/MusicModels.cs" Link="Production/MusicModels.cs" />
+    <Compile Include="../../CloudLitePlayer/Models/TrackKey.cs" Link="Production/TrackKey.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/PlaybackPreparation.cs" Link="Production/PlaybackPreparation.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/AudioPlayerService.cs" Link="Production/AudioPlayerService.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/BassGaplessEngine.cs" Link="Production/BassGaplessEngine.cs" />
   </ItemGroup>
-  <Target Name="ExtractPlaybackMethods" BeforeTargets="BeforeCompile"><Exec Command="pwsh -NoProfile -File &quot;$(MSBuildProjectDirectory)/ExtractPlayback.ps1&quot;" /></Target>
 </Project>

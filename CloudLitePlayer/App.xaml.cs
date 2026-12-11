@@ -1,4 +1,6 @@
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
@@ -9,37 +11,78 @@ namespace CloudLitePlayer;
 
 public partial class App : Application
 {
+    public const string ShowInstanceMessageName = "PureTune_ShowExistingInstance_v1";
+    private const string SingleInstanceMutexName = @"Local\PureTune_SingleInstance_Mutex_v1";
+    private static readonly IntPtr HWND_BROADCAST = new(0xFFFF);
+
     private static readonly string AppDataDir = AppPaths.DataDirectory;
 
     private static readonly string CrashLogPath = Path.Combine(AppDataDir, "crash.log");
 
+    private Mutex? _singleInstanceMutex;
     private DateTime _lastNotifyUtc = DateTime.MinValue;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         InstallGlobalExceptionHandlers();
-        DiagnosticLogger.Info("App", $"Startup | OS={Environment.OSVersion} | .NET={Environment.Version}");
 
-        var settings = AppSettingsService.Load();
-        int fps = settings.TargetFps is 60 or 120 or 144 ? settings.TargetFps : 144;
-        Timeline.DesiredFrameRateProperty.OverrideMetadata(
-            typeof(Timeline),
-            new FrameworkPropertyMetadata { DefaultValue = fps });
-
-        base.OnStartup(e);
-
-        // If launched as installer package (filename contains "安装包" or "Setup", or --install arg),
-        // launch the one-click install / in-place upgrade wizard!
         var exeName = Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? string.Empty);
         bool isInstallerMode =
             e.Args.Any(a => a.Equals("--install", StringComparison.OrdinalIgnoreCase)) ||
             exeName.Contains("安装包", StringComparison.OrdinalIgnoreCase) ||
             exeName.Contains("Setup", StringComparison.OrdinalIgnoreCase);
 
+        if (!isInstallerMode)
+        {
+            _singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out bool createdNew);
+            if (!createdNew)
+            {
+                // 已有实例运行（哪怕已隐藏到托盘）：直接广播唤醒旧窗口并静默退出当前重复进程
+                uint showMsg = RegisterWindowMessageW(ShowInstanceMessageName);
+                if (showMsg != 0)
+                    PostMessageW(HWND_BROADCAST, showMsg, IntPtr.Zero, IntPtr.Zero);
+                _singleInstanceMutex.Dispose();
+                _singleInstanceMutex = null;
+                Shutdown(0);
+                return;
+            }
+        }
+
+        DiagnosticLogger.Info("App", $"Startup | OS={Environment.OSVersion} | .NET={Environment.Version}");
+
+        var settings = AppSettingsService.Load();
+        int monitorHz = AppSettingsService.GetMonitorRefreshRate();
+        int fps = settings.TargetFps switch
+        {
+            30 => 30,
+            60 => 60,
+            120 => 120,
+            _ => monitorHz   // 0（垂直同步）或旧档位自动对齐显示器真实物理刷新率
+        };
+        Timeline.DesiredFrameRateProperty.OverrideMetadata(
+            typeof(Timeline),
+            new FrameworkPropertyMetadata { DefaultValue = fps });
+
+        base.OnStartup(e);
+
         Window startWindow = isInstallerMode ? new InstallerWindow() : new MainWindow();
         MainWindow = startWindow;
         startWindow.Show();
     }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
+        try { _singleInstanceMutex?.Dispose(); } catch { }
+        _singleInstanceMutex = null;
+        base.OnExit(e);
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint RegisterWindowMessageW(string lpString);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
     /// <summary>
     /// 任何一处 async void 都可能把异常抛到调度器上。没有这层兜底，

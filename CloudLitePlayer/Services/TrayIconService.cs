@@ -1,0 +1,270 @@
+using System.Runtime.InteropServices;
+
+namespace CloudLitePlayer.Services;
+
+/// <summary>
+/// 纯 Win32 Shell_NotifyIconW 系统托盘服务（零 WinForms 依赖、0 额外内存开销）。
+/// 支持左键单击/双击还原窗口、右键原生菜单（显示 / 播放暂停 / 下一首 / 退出）以及动态歌曲悬停提示。
+/// </summary>
+public sealed class TrayIconService : IDisposable
+{
+    private const int WM_USER = 0x0400;
+    private const int WM_APP = 0x8000;
+    private const int WM_TRAYICON = WM_APP + 0x101;
+    private const int WM_NULL = 0x0000;
+    private const int WM_LBUTTONUP = 0x0202;
+    private const int WM_LBUTTONDBLCLK = 0x0203;
+    private const int WM_RBUTTONUP = 0x0205;
+
+    private const uint NIM_ADD = 0x00000000;
+    private const uint NIM_MODIFY = 0x00000001;
+    private const uint NIM_DELETE = 0x00000002;
+
+    private const uint NIF_MESSAGE = 0x00000001;
+    private const uint NIF_ICON = 0x00000002;
+    private const uint NIF_TIP = 0x00000004;
+
+    private const uint MF_STRING = 0x00000000;
+    private const uint MF_SEPARATOR = 0x00000800;
+    private const uint TPM_RIGHTBUTTON = 0x0002;
+    private const uint TPM_RETURNCMD = 0x0100;
+    private const uint TPM_NONOTIFY = 0x0080;
+
+    private const uint CMD_RESTORE = 1;
+    private const uint CMD_PLAY_PAUSE = 2;
+    private const uint CMD_NEXT = 3;
+    private const uint CMD_EXIT = 4;
+
+    private readonly IntPtr _hwnd;
+    private readonly Func<bool> _isPlayingProvider;
+    private readonly uint _taskbarCreatedMsg;
+    private IntPtr _hIcon;
+    private bool _iconOwned;
+    private bool _added;
+    private bool _disposed;
+    private string _tooltip = "PureTune";
+
+    public event Action? RestoreRequested;
+    public event Action? PlayPauseRequested;
+    public event Action? NextTrackRequested;
+    public event Action? ExitRequested;
+
+    public TrayIconService(IntPtr hwnd, Func<bool> isPlayingProvider)
+    {
+        _hwnd = hwnd;
+        _isPlayingProvider = isPlayingProvider;
+        _taskbarCreatedMsg = RegisterWindowMessageW("TaskbarCreated");
+
+        string? exePath = Environment.ProcessPath;
+        if (!string.IsNullOrEmpty(exePath))
+        {
+            IntPtr[] smallIcons = new IntPtr[1];
+            uint count = ExtractIconExW(exePath, 0, null, smallIcons, 1);
+            if (count > 0 && smallIcons[0] != IntPtr.Zero)
+            {
+                _hIcon = smallIcons[0];
+                _iconOwned = true;
+            }
+        }
+        if (_hIcon == IntPtr.Zero)
+        {
+            _hIcon = LoadIconW(IntPtr.Zero, (IntPtr)32512); // IDI_APPLICATION
+            _iconOwned = false;
+        }
+    }
+
+    public void Show(string? tooltip = null)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero) return;
+        if (!string.IsNullOrWhiteSpace(tooltip))
+            _tooltip = TruncateTooltip(tooltip);
+
+        var nid = CreateNotifyData();
+        if (Shell_NotifyIconW(_added ? NIM_MODIFY : NIM_ADD, ref nid))
+            _added = true;
+    }
+
+    public void UpdateTooltip(string tooltip)
+    {
+        if (_disposed || !_added || _hwnd == IntPtr.Zero) return;
+        string trimmed = TruncateTooltip(tooltip);
+        if (trimmed == _tooltip) return;
+        _tooltip = trimmed;
+
+        var nid = CreateNotifyData();
+        Shell_NotifyIconW(NIM_MODIFY, ref nid);
+    }
+
+    public bool ProcessMessage(int msg, IntPtr lParam)
+    {
+        if (_disposed) return false;
+
+        if (_taskbarCreatedMsg != 0 && (uint)msg == _taskbarCreatedMsg)
+        {
+            if (_added)
+            {
+                _added = false;
+                Show(_tooltip);
+            }
+            return false;
+        }
+
+        if (msg != WM_TRAYICON)
+            return false;
+
+        int ev = lParam.ToInt32() & 0xFFFF;
+        if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK)
+        {
+            RestoreRequested?.Invoke();
+            return true;
+        }
+        if (ev == WM_RBUTTONUP)
+        {
+            ShowContextMenu();
+            return true;
+        }
+
+        return false;
+    }
+
+    private void ShowContextMenu()
+    {
+        IntPtr menu = CreatePopupMenu();
+        if (menu == IntPtr.Zero) return;
+
+        try
+        {
+            bool playing = false;
+            try { playing = _isPlayingProvider(); } catch { }
+
+            AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_RESTORE, "显示 PureTune");
+            AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_PLAY_PAUSE, playing ? "暂停播放" : "继续播放");
+            AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_NEXT, "下一首");
+            AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
+            AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_EXIT, "退出 PureTune");
+
+            GetCursorPos(out var pt);
+            SetForegroundWindow(_hwnd);
+            uint cmd = TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.X, pt.Y, _hwnd, IntPtr.Zero);
+            PostMessageW(_hwnd, WM_NULL, IntPtr.Zero, IntPtr.Zero);
+
+            switch (cmd)
+            {
+                case CMD_RESTORE:
+                    RestoreRequested?.Invoke();
+                    break;
+                case CMD_PLAY_PAUSE:
+                    PlayPauseRequested?.Invoke();
+                    break;
+                case CMD_NEXT:
+                    NextTrackRequested?.Invoke();
+                    break;
+                case CMD_EXIT:
+                    ExitRequested?.Invoke();
+                    break;
+            }
+        }
+        finally
+        {
+            DestroyMenu(menu);
+        }
+    }
+
+    private NOTIFYICONDATAW CreateNotifyData() => new()
+    {
+        cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
+        hWnd = _hwnd,
+        uID = 1,
+        uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage = WM_TRAYICON,
+        hIcon = _hIcon,
+        szTip = _tooltip
+    };
+
+    private static string TruncateTooltip(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "PureTune";
+        return text.Length <= 120 ? text : text[..117] + "...";
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        if (_added && _hwnd != IntPtr.Zero)
+        {
+            var nid = new NOTIFYICONDATAW
+            {
+                cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
+                hWnd = _hwnd,
+                uID = 1
+            };
+            Shell_NotifyIconW(NIM_DELETE, ref nid);
+            _added = false;
+        }
+
+        if (_iconOwned && _hIcon != IntPtr.Zero)
+        {
+            DestroyIcon(_hIcon);
+            _hIcon = IntPtr.Zero;
+            _iconOwned = false;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct NOTIFYICONDATAW
+    {
+        public uint cbSize;
+        public IntPtr hWnd;
+        public uint uID;
+        public uint uFlags;
+        public uint uCallbackMessage;
+        public IntPtr hIcon;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string szTip;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool Shell_NotifyIconW(uint dwMessage, ref NOTIFYICONDATAW lpData);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint ExtractIconExW(string lpszFile, int nIconIndex, IntPtr[]? phiconLarge, IntPtr[]? phiconSmall, uint nIcons);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr LoadIconW(IntPtr hInstance, IntPtr lpIconName);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessageW(string lpString);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CreatePopupMenu();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool AppendMenuW(IntPtr hMenu, uint uFlags, UIntPtr uIDNewItem, string? lpNewItem);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyMenu(IntPtr hMenu);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint TrackPopupMenuEx(IntPtr hmenu, uint fuFlags, int x, int y, IntPtr hwnd, IntPtr lptpm);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessageW(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+}

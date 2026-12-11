@@ -1,176 +1,194 @@
-using System.Diagnostics;
 using System.Reflection;
-using System.Windows.Threading;
 using CloudLitePlayer.Models;
 using CloudLitePlayer.Services;
 using ManagedBass;
 
 internal static class Program
 {
-    static int _passed;
-    static void Check(bool value,string name){if(!value)throw new Exception(name);Console.WriteLine($"PASS {++_passed}: {name}");}
-    static TrackItem Ne(long id,long owner=0)=>new(){Id=id,Source=MusicSource.Netease,CloudOwnerId=owner};
-    static TrackItem Qq(long id,string mid)=>new(){Id=id,Source=MusicSource.QQ,ExternalId=mid};
-    [STAThread] static void Main()
+    private static int _checks;
+    private static void Check(bool condition, string name)
     {
-        IdentityAndQueue();
-        Engines().GetAwaiter().GetResult();
-        CoordinatorChecks().GetAwaiter().GetResult();
-        Console.WriteLine($"PlaybackChecks: {_passed} passed; no network or accounts used.");
+        if (!condition) throw new InvalidOperationException(name);
+        _checks++;
+        Console.WriteLine($"PASS {name}");
     }
-    static void IdentityAndQueue()
+
+    private static object Gate(BassGaplessEngine engine) => typeof(BassGaplessEngine)
+        .GetField("_lock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(engine)!;
+    private static int Handle(BassGaplessEngine engine, string name) => (int)typeof(BassGaplessEngine)
+        .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(engine)!;
+    private static TrackItem Track(long id, MusicSource source = MusicSource.Netease) => new() { Id = id, Source = source, Name = "fixture", DurationMs = 100000 };
+
+    [STAThread]
+    public static void Main()
     {
-        var ne=Ne(7);var qq=Qq(7,"mid-a");
-        Check(TrackKey.From(ne)!=TrackKey.From(qq),"same numeric ID across sources stays distinct");
-        Check(TrackKey.From(qq)==TrackKey.From(Qq(-99,"mid-a")),"QQ stable mid wins over numeric ID");
-        Check(TrackKey.From(qq)!=TrackKey.From(Qq(7,"mid-b")),"QQ differing mids stay distinct");
-        Check(TrackKey.From(Ne(7,1))!=TrackKey.From(Ne(7,2)),"cloud owner is part of identity");
-        Check(TrackKey.From(Ne(7,1))!=TrackKey.From(ne),"cloud and public songs stay distinct");
-        var empty=Ne(0);Check(TrackKey.From(empty)==TrackKey.From(empty),"unidentified same reference matches");
-        Check(TrackKey.From(empty)!=TrackKey.From(Ne(0)),"unidentified separate objects never collide");
-        Check(TrackKey.From(Qq(-9,""))==TrackKey.From(Qq(-9,"")),"QQ legacy numeric fallback is explicit");
-        try {TrackKey.From(null!);throw new Exception("null accepted");}catch(ArgumentNullException){Check(true,"null rejected");}
-        using var player=new AudioPlayerService();
-        var duplicate=Ne(7); ne.IsPlaying=true;duplicate.IsPlaying=true;
-        player.SetQueueAndSelect([ne,qq,duplicate],duplicate);
-        Check(ReferenceEquals(player.CurrentTrack,duplicate),"queue selection prefers exact duplicate reference");
-        Check(!ne.IsPlaying&&!duplicate.IsPlaying,"queue replacement clears reused flags");
-        Check(player.HasMixedSources,"mixed-source flag is cached");
-        player.SelectTrack(Qq(-100,"mid-a"));Check(ReferenceEquals(player.CurrentTrack,qq),"queue selection uses stable QQ identity");
-        player.SelectTrack(Ne(7));Check(ReferenceEquals(player.CurrentTrack,ne),"copied duplicate resolves first matching key");
-        player.AppendToQueue([Qq(7,"mid-a"),Qq(7,"mid-b"),Ne(7,2)]);
-        Check(player.Queue.Count==5,"append deduplicates persistently with source and owner");
-        player.SetQueueAndSelect([qq],qq);Check(!player.HasMixedSources,"queue replacement resets mixed-source flag");
-        var appended=Ne(11);appended.IsPlaying=true;player.AppendToQueue([appended]);Check(!appended.IsPlaying&&player.HasMixedSources,"append clears reused flag and updates mixedness");
-        // Exact identity and marker handling on the real service; no native stream is opened until Task.Run executes.
-        player.PlayUrl(qq,"queue-fast");player.SelectTrack(appended);
-        Check(!qq.IsPlaying,"selection clears previous marked object only");
-        player.PlayUrl(appended,"queue-fast");player.StopImmediatelyForSwitch();player.SetQueueAndSelect([appended],appended);
-        Check(!appended.IsPlaying,"replacement clears marker from prior playback");
-        Bench();
+        RunEngineChecks().GetAwaiter().GetResult();
+        ServiceChecks.Run(Check);
+        MergeChecks.Run(Check);
+        ReconnectChecks.Run(Check);
+        Console.WriteLine($"PlaybackChecks passed: {_checks}");
     }
-    static void Bench()
+
+    private static async Task RunEngineChecks()
     {
-        foreach(var count in new[]{1000,10000})
+        await PreparationRetries();
+        KeysAndRevisions();
+        await NormalCommitRace(dispose: false);
+        await NormalCommitRace(dispose: true);
+        await HotCommitCancellation();
+        await NativePreloadIdentityAndSession();
+    }
+
+    private static async Task PreparationRetries()
+    {
+        var revisions = new PlaybackRevisions();
+        var quality = AudioQuality.Standard;
+        long session = 10;
+        int resolves = 0, downloads = 0;
+        var downloading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        PlaybackCacheKey Capture() => new(MusicSource.Netease, 1, quality, revisions.Get(MusicSource.Netease), session);
+        var pending = PlaybackPreparation.PrepareAsync(Capture,
+            (key, _) => { resolves++; return Task.FromResult(new PlaybackResolution(key, $"https://fixture/{key.Quality}", key.Quality)); },
+            async (value, _) =>
+            {
+                downloads++;
+                if (downloads == 1) { downloading.SetResult(); await release.Task; }
+                return value with { Url = $"local-{value.Key.Quality}-{value.Key.NeteaseSessionRevision}" };
+            }, key => revisions.IsCurrent(key, session), CancellationToken.None);
+        await downloading.Task;
+        quality = AudioQuality.Lossless;
+        revisions.Advance(MusicSource.Netease);
+        release.SetResult();
+        var result = await pending;
+        Check(resolves == 2 && downloads == 2 && result.Key.Quality == AudioQuality.Lossless,
+            "production preparation re-resolves and re-downloads when quality changes during initial buffer");
+
+        resolves = downloads = 0;
+        var rotated = await PlaybackPreparation.PrepareAsync(Capture,
+            (key, _) => { resolves++; return Task.FromResult(new PlaybackResolution(key, "https://fixture/audio")); },
+            (value, _) => { if (++downloads == 1) session++; return Task.FromResult(value); },
+            key => revisions.IsCurrent(key, session), CancellationToken.None);
+        Check(resolves == 2 && downloads == 2 && rotated.Key.NeteaseSessionRevision == session,
+            "production preparation ignores old-session download before delayed session event");
+    }
+
+    private static void KeysAndRevisions()
+    {
+        var revisions = new PlaybackRevisions();
+        var ne = new PlaybackCacheKey(MusicSource.Netease, 42, AudioQuality.ExHigh, 0, 1);
+        var qq = new PlaybackCacheKey(MusicSource.QQ, 42, AudioQuality.ExHigh, 0);
+        var files = new Dictionary<PlaybackCacheKey, BufferedPlayback>
         {
-            var tracks=Enumerable.Range(1,count).Select(i=>Ne(i)).ToList();
-            using var player=new AudioPlayerService();player.SetQueueAndSelect(tracks,tracks[0]);
-            var indices=Enumerable.Range(0,2000).Select(i=>(i*7919)%count).ToArray();
-            int baselineIndex=0;
-            // Copied queue bookkeeping from 11b0caa PlayUrl (same tracks and index sequence).
-            void Baseline(){foreach(int i in indices){var track=tracks[i];foreach(var t in tracks)t.IsPlaying=false;var idx=tracks.FindIndex(t=>t.Id==track.Id);baselineIndex=idx;tracks[idx].IsPlaying=true;}}
-            void Current(){foreach(int i in indices)player.SelectTrack(tracks[i]);}
-            Baseline();Current();var old=new double[7];var next=new double[7];
-            for(int round=0;round<7;round++){var sw=Stopwatch.StartNew();Baseline();old[round]=sw.Elapsed.TotalMilliseconds;sw.Restart();Current();next[round]=sw.Elapsed.TotalMilliseconds;}
-            Array.Sort(old);Array.Sort(next);
-            Check(baselineIndex==indices[^1]&&ReferenceEquals(player.CurrentTrack,tracks[indices[^1]]),$"{count} benchmark ends on same requested track");
-            Console.WriteLine($"BENCH queue bookkeeping only | n={count} switches={indices.Length} Release median7 baseline11b0caa={old[3]:F3}ms indexedSelect={next[3]:F3}ms ratio={old[3]/next[3]:F2}x");
+            [ne] = new("netease", AudioQuality.Higher), [qq] = new("qq", AudioQuality.ExHigh)
+        };
+        Check(files.Count == 2 && files[ne].Path == "netease" && files[qq].Path == "qq", "same numeric id has separate source buffers");
+        Check(files[ne].ActualQuality == AudioQuality.Higher && !files.ContainsKey(ne with { Quality = AudioQuality.Lossless }), "buffer identity retains actual quality and rejects another requested quality");
+        revisions.Advance(MusicSource.QQ);
+        Check(revisions.IsCurrent(ne, 1) && !revisions.IsCurrent(qq, 1), "QQ preference change preserves active Netease prefetch");
+        var qqDirect = qq with { SourceRevision = revisions.Get(MusicSource.QQ) };
+        var fallback = qqDirect with { NeteaseSessionRevision = 1, NeteaseFallbackRevision = 0 };
+        Check(!revisions.IsCurrent(fallback, 2) && revisions.IsCurrent(qqDirect, 2), "session rotation invalidates fallback while keeping direct QQ cache");
+        revisions.Advance(MusicSource.Netease);
+        Check(!revisions.IsCurrent(fallback, 1) && revisions.IsCurrent(qqDirect, 1), "Netease preference only invalidates QQ prefetch that actually uses fallback");
+        Check(PlaybackPreparation.IsQqCdnUrl("https://ws.stream.qqmusic.qq.com/song") &&
+            !PlaybackPreparation.IsQqCdnUrl("https://qq.com.attacker.example/song") &&
+            !PlaybackPreparation.IsQqCdnUrl("https://music.126.net/song?host=qq.com") &&
+            !PlaybackPreparation.IsQqCdnUrl("https://qq.com@music.126.net/song"), "download and BASS Referer select real URI host");
+    }
+
+    private static async Task NormalCommitRace(bool dispose)
+    {
+        using var engine = new BassGaplessEngine();
+        await engine.PlayAsync(Track(1), "initial", true, null, true, CancellationToken.None);
+        int initial = Handle(engine, "_currentHandle");
+        using var cts = new CancellationTokenSource();
+        using var seeking = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var returning = new ManualResetEventSlim();
+        Thread? worker = null;
+        int created = 0;
+        Bass.Seeking = handle =>
+        {
+            created = handle;
+            worker = Thread.CurrentThread;
+            seeking.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("seek barrier");
+            returning.Set();
+        };
+        var pending = Task.Run(() => engine.PlayAsync(Track(2), "replacement", true, TimeSpan.FromSeconds(1), true, cts.Token));
+        Check(seeking.Wait(TimeSpan.FromSeconds(5)), "decode reaches pre-commit seek barrier");
+        var gate = Gate(engine);
+        Monitor.Enter(gate);
+        try
+        {
+            release.Set();
+            Check(returning.Wait(TimeSpan.FromSeconds(5)) && SpinWait.SpinUntil(() => worker != null &&
+                (worker.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(5)), "decoded playback is waiting on final engine lock");
+            if (dispose) engine.Dispose(); else cts.Cancel();
         }
-    }
-    static async Task CoordinatorChecks()
-    {
-        var ne=Ne(901);var qq=Qq(901,"mid-901");var c=new PlaybackOffline.Coordinator();
-        c.Queue([ne,qq],ne,mixed:true);c._api.CurrentUser.IsLoggedIn=false;
-        var missing=await c.Resolve(ne);Check(missing.Url==null&&missing.Error!.Contains("登录")&&c._api.Requests==0,"mixed queue refuses missing source account before URL request");
-        c._qq.HasCookie=false;missing=await c.Resolve(qq);Check(missing.Url==null&&missing.Error!.Contains("QQ")&&c._qq.Requests==0,"mixed QQ requires QQ account independently");
-        c.Queue([ne],ne);var free=await c.Resolve(ne);Check(free.Url!=null,"ordinary free NetEase song remains playable without mixed queue account rule");
-        c._api.CurrentUser.IsLoggedIn=true;c._qq.HasCookie=true;c.Queue([ne,qq],ne,mixed:true);
-        c._qq.Handler=_=>Task.FromResult<(string?,AudioQuality?,string?)>((null,null,"QQ 无播放权益"));
-        int neBefore=c._api.Requests;var rights=await c.Resolve(qq);
-        Check(rights.Url==null&&rights.Error=="QQ 无播放权益"&&c._api.Requests==neBefore,"QQ entitlement failure never searches or substitutes NetEase");
-        c._api.Handler=_=>Task.FromException<(string?,string?,long)>(new System.Net.Http.HttpRequestException("offline"));
-        await c.Play(ne);Check(c.Toasts.Last().Contains("网络"),"network error gets distinct playback message");
-        c._api.Handler=id=>Task.FromResult<(string?,string?,long)>(($"https://ne.invalid/{id}","standard",1));
-        c._qq.Handler=mid=>Task.FromResult<(string?,AudioQuality?,string?)>(($"https://qq.invalid/{mid}",AudioQuality.Standard,null));
-        await c.Play(ne);await c.Prefetch(qq);int requests=c._qq.Requests;
-        Check(c.HasPrefetch&&c._player.Preloads==1,"next track URL and native preload are prepared");
-        await c.Play(qq);Check(c._qq.Requests==requests&&c._player.Played.Last().Track==qq,"manual next play consumes prefetched URL across playback epoch");
-        c.Queue([ne,qq],ne,mixed:true);await c.Play(ne);await c.Prefetch(qq);requests=c._qq.Requests;
-        c.ChangeAccount(MusicSource.QQ);await c.Play(qq);Check(c._qq.Requests==requests+1,"account change invalidates prefetched authorization");
-        c.Queue([ne,qq],ne,mixed:true);await c.Play(ne);await c.Prefetch(qq);requests=c._qq.Requests;c.ExpirePrefetch();await c.Play(qq);
-        Check(c._qq.Requests==requests+1,"expired prefetched URL is never reused");
-        var delayed=new TaskCompletionSource<(string?,string?,long)>(TaskCreationOptions.RunContinuationsAsynchronously);
-        c.Queue([ne,qq],ne,mixed:true);c._api.Handler=_=>delayed.Task;
-        var old=c.Play(ne);await c.Play(qq);delayed.SetResult(("https://ne.invalid/old","standard",1));await old;
-        Check(c._player.CurrentTrack==qq&&c._player.Played.Last().Track==qq,"slow URL result cannot overwrite rapid cross-source selection");
-        delayed=new(TaskCreationOptions.RunContinuationsAsynchronously);c._api.Handler=_=>delayed.Task;old=c.Play(ne);c.ChangeAccount(MusicSource.Netease);
-        int played=c._player.Played.Count;delayed.SetResult(("https://ne.invalid/old-account","standard",1));await old;
-        Check(c._player.Played.Count==played,"same-source account change rejects old URL even if provider ignores cancellation");
-        delayed=new(TaskCreationOptions.RunContinuationsAsynchronously);c._api.Handler=_=>delayed.Task;old=c.Play(ne);int cacheClears=c._api.CacheClears;c.ChangeAccount(MusicSource.QQ);
-        delayed.SetResult(("https://ne.invalid/current-account","standard",1));await old;
-        Check(c._player.Played.Last().Track==ne&&c._api.CacheClears==cacheClears,"QQ account change keeps current NetEase resolution and cache valid");
-        var cloud=Ne(902,19);c._api.Handler=id=>Task.FromResult<(string?,string?,long)>(($"https://cloud.invalid/{id}",null,1));
-        c.Queue([cloud],cloud);int ordinary=c._api.Requests;await c.Play(cloud);
-        Check(c._api.CloudRequests==1&&c._api.Requests==ordinary,"private cloud song uses owner-checked cloud API path");
-        c.Queue([ne,qq],ne,mixed:true);await c.Play(ne);
-        var qqDelay=new TaskCompletionSource<(string?,AudioQuality?,string?)>(TaskCreationOptions.RunContinuationsAsynchronously);c._qq.Handler=_=>qqDelay.Task;
-        var pre=c.Prefetch(qq);c.ChangeAccount(MusicSource.QQ);qqDelay.SetResult(("https://qq.invalid/old-account",AudioQuality.Standard,null));await pre;
-        Check(!c.HasPrefetch&&c._player.Preloads==0,"old-source account prefetch cannot repopulate either cache or native preload");
+        finally { Monitor.Exit(gate); Bass.Seeking = null; }
+        bool committed = await pending;
+        Check(!committed && !Bass.Attached.ContainsKey(created) && Bass.Freed.ContainsKey(created),
+            dispose ? "dispose while waiting prevents attach and frees stale decode" : "cancel while waiting prevents attach and frees stale decode");
+        if (!dispose) Check(Handle(engine, "_currentHandle") == initial, "cancelled decode preserves current handle");
     }
 
-    static async Task Engines()
+    private static async Task HotCommitCancellation()
     {
-        var ne=Ne(100);var qq=Qq(100,"qq-100");
-        using var engine=new BassGaplessEngine();
-        Check(await engine.PlayAsync(ne,"ne-current",true,null,true,default),"engine loads current track");
-        Check(engine.HasLoadedTrack(TrackKey.From(ne))&&!engine.HasLoadedTrack(TrackKey.From(qq)),"loaded native handle checks full source identity");
-        Check(await engine.PreloadNextAsync(qq,"qq-next",true,default),"engine preloads next source");
-        Check(engine.HasPreloaded(TrackKey.From(qq))&&!engine.HasPreloaded(TrackKey.From(ne)),"preloaded native handle checks full identity");
-        Check(await engine.PlayAsync(qq,"unused-because-preloaded",true,null,true,default),"matching preloaded track hot-swaps");
-        Check(engine.HasLoadedTrack(TrackKey.From(qq))&&!engine.HasPreloaded(TrackKey.From(qq)),"hot swap transfers matching handle");
-        using var entered=new ManualResetEventSlim();using var release=new ManualResetEventSlim();
-        Bass.Gates["slow"]=(entered,release);
-        var slow=engine.PlayAsync(ne,"slow",true,null,true,default);
-        Check(entered.Wait(5000),"old play request reaches blocked native open");
-        await engine.PlayAsync(qq,"new-fast",true,null,true,default);release.Set();
-        Check(!await slow&&engine.HasLoadedTrack(TrackKey.From(qq)),"old uncancellable native open cannot overwrite newer selection");
-        Check(!Bass.Live.Values.Contains("slow"),"superseded native handle is freed");
-        using var pe=new ManualResetEventSlim();using var pr=new ManualResetEventSlim();Bass.Gates["pre-slow"]=(pe,pr);
-        var preload=engine.PreloadNextAsync(ne,"pre-slow",true,default);Check(pe.Wait(5000),"preload reaches blocked native open");
-        engine.ClearPreload();pr.Set();Check(!await preload&&!engine.HasPreloaded(TrackKey.From(ne)),"clear invalidates an in-flight preload even without cancellation");
-        using var se=new ManualResetEventSlim();using var sr=new ManualResetEventSlim();Bass.Gates["stop-slow"]=(se,sr);
-        var pending=engine.PlayAsync(ne,"stop-slow",true,null,true,default);Check(se.Wait(5000),"pending play reaches native open before stop");
-        engine.SilenceAndDetachCurrent();sr.Set();Check(!await pending&&!engine.HasLoadedTrack(TrackKey.From(ne)),"stop invalidates pending native open");
-        await engine.PlayAsync(qq,"https://unusual-cdn.example/audio",false,null,true,default);
-        Check(Bass.LastUrl?.Contains("Referer: https://y.qq.com/")==true,"QQ header follows source with unfamiliar CDN");
-        await engine.PlayAsync(ne,"https://qq.com.example/audio",false,null,true,default);
-        Check(Bass.LastUrl=="https://qq.com.example/audio","NetEase header is not misclassified by URL substring");
-        using var gapless=new ManualResetEventSlim();TrackItem? advanced=null;
-        engine.GaplessAdvanced+=track=>{advanced=track;gapless.Set();};
-        await engine.PlayAsync(ne,"gapless-ne",true,null,true,default);await engine.PreloadNextAsync(qq,"gapless-qq",true,default);
-        int currentHandle=Bass.Live.First(pair=>pair.Value=="gapless-ne").Key;Bass.End(currentHandle);
-        Check(gapless.Wait(5000)&&advanced==qq&&engine.HasLoadedTrack(TrackKey.From(qq)),"native end callback promotes cross-source preloaded identity");
-        Check(engine.ListenSnapshot().Track==qq,"listen snapshot follows actual promoted native track");
-        using var ended=new ManualResetEventSlim();TrackItem? endedTrack=null;engine.TrackEndedWithoutNext+=track=>{endedTrack=track;ended.Set();};
-        Bass.End(Bass.Live.First(pair=>pair.Value=="gapless-qq").Key);
-        Check(ended.Wait(5000)&&endedTrack==qq,"end-without-next reports actual final source track");
-        int failures=0;engine.PlaybackFailed+=(_,_,_)=>failures++;
-        Check(!await engine.PlayAsync(ne,"fail",true,null,true,default)&&failures==1,"real stream-open failure remains observable for same-source compatibility");
+        using var engine = new BassGaplessEngine();
+        await engine.PlayAsync(Track(1), "initial", true, null, true, CancellationToken.None);
+        var next = Track(2);
+        await engine.PreloadNextAsync(next, "next", true, CancellationToken.None);
+        int initial = Handle(engine, "_currentHandle");
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var cts = new CancellationTokenSource();
+        int calls = 0;
+        bool Valid()
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("hot barrier");
+            }
+            return true;
+        }
+        var pending = Task.Run(() => engine.PlayAsync(next, "next", true, null, true, cts.Token, Valid));
+        Check(entered.Wait(TimeSpan.FromSeconds(5)), "hot play passes first token check before cancellation barrier");
+        cts.Cancel();
+        release.Set();
+        Check(!await pending && Handle(engine, "_currentHandle") == initial && engine.HasPreloaded(next),
+            "hot swap checks cancellation again inside final lock and preserves valid preload");
+    }
 
-        // Pause during slow native open must attach paused instead of starting audible playback.
-        using var pauseEnter=new ManualResetEventSlim();using var pauseRelease=new ManualResetEventSlim();
-        Bass.Gates["pause-during-open"]=(pauseEnter,pauseRelease);
-        var openTask=engine.PlayAsync(ne,"pause-during-open",true,null,true,default);
-        Check(pauseEnter.Wait(5000),"pause-during-open reaches blocked native open");
-        engine.Pause();
-        pauseRelease.Set();
-        Check(await openTask&&!engine.IsPlaying,"pause during slow native open attaches stream paused");
+    private static async Task NativePreloadIdentityAndSession()
+    {
+        using var engine = new BassGaplessEngine();
+        await engine.PlayAsync(Track(1), "initial", true, null, true, CancellationToken.None);
+        long session = 5;
+        var key = new PlaybackCacheKey(MusicSource.Netease, 42, AudioQuality.ExHigh, 0, session);
+        var revisions = new PlaybackRevisions();
+        var next = Track(42);
+        await engine.PreloadNextAsync(next, "next", true, CancellationToken.None, () => revisions.IsCurrent(key, session));
+        Check(engine.HasPreloaded(next) && !engine.HasPreloaded(Track(42, MusicSource.QQ)), "native preload differentiates source with same id");
+        int stale = Handle(engine, "_nextHandle");
+        session++;
+        Check(!engine.HasPreloaded(next), "native cache read rejects old session before event delivery");
+        typeof(BassGaplessEngine).GetMethod("OnMixtimeTrackEnd", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(engine, new object[] { 0, Handle(engine, "_currentHandle"), 0, IntPtr.Zero });
+        Check(!Bass.Attached.ContainsKey(stale) && Bass.Freed.ContainsKey(stale), "native EOF discards stale session instead of promoting preload");
 
-        // EnqueueNext ("下一首播放") & Shuffle/Gapless consistency
-        using var player=new AudioPlayerService();
-        var tA=Ne(1);var tB=Ne(2);var tC=Ne(3);var tD=Ne(4);var tX=Qq(9,"mid-x");
-        var emptyRes=player.EnqueueNext([tA,tB,tA]);
-        Check(emptyRes.Added==2&&emptyRes.ShouldStartPlayback&&emptyRes.FirstTrack==tA&&player.Queue.Count==2,"EnqueueNext on empty queue deduplicates and requests immediate start");
-        player.SetQueueAndSelect([tA,tB,tC,tD],tA);
-        long revBefore=player.QueueRevision;
-        var batchRes=player.EnqueueNext([tC,tX,tC,tA]);
-        Check(batchRes.Added==2&&!batchRes.ShouldStartPlayback&&player.QueueRevision>revBefore,"EnqueueNext skips current, deduplicates, bumps QueueRevision");
-        Check(player.Queue.SequenceEqual([tA,tC,tX,tB,tD])&&player.CurrentTrack==tA,"EnqueueNext moves existing track and inserts batch immediately after current");
-        player.Mode=PlayMode.SingleLoop;
-        Check(player.PeekNextTrack(1)==tC&&player.GetNextTrack(manual:false)==tC,"EnqueueNext takes priority over SingleLoop");
-        player.Mode=PlayMode.Shuffle;
-        Check(player.PeekNextTrack(1)==tX&&player.GetNextTrack(manual:false)==tX,"EnqueueNext takes priority over Shuffle");
-        var peekedShuffle=player.PeekNextTrack(1);
-        Check(peekedShuffle!=null&&player.GetNextTrack(manual:false)==peekedShuffle,"Shuffle PeekNextTrack and GetNextTrack agree on exact same next song");
+        using var opening = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        int opened = 0;
+        Bass.Creating = handle => { opened = handle; opening.Set(); if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("open barrier"); };
+        key = key with { NeteaseSessionRevision = session };
+        var pending = engine.PreloadNextAsync(next, "new-next", true, CancellationToken.None, () => revisions.IsCurrent(key, session));
+        Check(opening.Wait(TimeSpan.FromSeconds(5)), "native preload opening barrier reached");
+        session++;
+        release.Set();
+        try { Check(!await pending && Bass.Freed.ContainsKey(opened), "session change during decode rejects preload commit and releases handle"); }
+        finally { Bass.Creating = null; }
     }
 }

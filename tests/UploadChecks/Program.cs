@@ -239,7 +239,9 @@ sealed class Fixture : IDisposable
         for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)(i * 17 + 3);
         await File.WriteAllBytesAsync(path, bytes);
         var fake = new FakeService(path, bytes);
-        var client = new NeteaseApiClient(new DelegateHandler(fake.Auth), Path.Combine(root, id + ".json"));
+        var sessionPath = Path.Combine(root, id + ".json");
+        await File.WriteAllTextAsync(sessionPath, "{\"MUSIC_U\":\"offline-ticket\"}");
+        var client = new NeteaseApiClient(new DelegateHandler(fake.Auth), sessionPath);
         client.CloudUploadHandlerFactory = () => new DelegateHandler(fake.Nos);
         await client.RefreshUserProfileAsync();
         fake.Order.Clear();
@@ -279,6 +281,7 @@ sealed class FakeService(string filePath, byte[] expected)
         switch (path)
         {
             case "/weapi/nuser/account/get":
+            case "/weapi/w/nuser/account/get":
                 Order.Add("account");
                 return Json($"{{\"code\":200,\"profile\":{{\"userId\":{AccountId},\"nickname\":\"offline fake\"}}}}");
             case "/weapi/cloud/upload/check":

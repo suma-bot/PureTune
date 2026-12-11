@@ -99,7 +99,8 @@ public enum PlayMode
 {
     Sequential,
     SingleLoop,
-    Shuffle
+    Shuffle,
+    Heartbeat
 }
 
 public class ArtistRef
@@ -178,6 +179,7 @@ public class TrackItem : INotifyPropertyChanged
     public long DurationMs { get; set; }
     public int Fee { get; set; }
     public int Index { get; set; }
+    public string IndexText => Index > 0 ? Index.ToString("D2") : string.Empty;
 
     public string DurationText
     {
@@ -252,6 +254,19 @@ public class PlaylistItem : INotifyPropertyChanged
 
     /// <summary>QQ 音乐的 dirId（201 表示"我喜欢"）。</summary>
     public int ExternalKind { get; set; }
+    private bool _isActive;
+    public bool IsActive
+    {
+        get => _isActive;
+        set
+        {
+            if (_isActive != value)
+            {
+                _isActive = value;
+                OnPropertyChanged();
+            }
+        }
+    }
     private string _coverUrl = string.Empty;
     public string CoverUrl
     {

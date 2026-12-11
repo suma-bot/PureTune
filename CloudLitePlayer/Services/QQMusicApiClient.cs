@@ -65,9 +65,12 @@ public sealed class QQMusicApiClient : IDisposable
     /// <summary>VIP 身份文案（如「绿钻 VIP」「超级会员」）。</summary>
     public string VipLabel => string.IsNullOrEmpty(_vipLabel) ? (_isVip ? "绿钻 VIP" : string.Empty) : _vipLabel;
 
-    public QQMusicApiClient() : this(null) { }
+    public QQMusicApiClient() : this(null, loadSavedState: true) { }
 
-    internal QQMusicApiClient(HttpMessageHandler? handler)
+    /// <summary>Use an injected transport without reading the user's saved cookies or profile.</summary>
+    internal QQMusicApiClient(HttpMessageHandler handler) : this(handler, loadSavedState: false) { }
+
+    private QQMusicApiClient(HttpMessageHandler? handler, bool loadSavedState)
     {
         handler ??= new HttpClientHandler
         {
@@ -78,8 +81,11 @@ public sealed class QQMusicApiClient : IDisposable
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
         _http.DefaultRequestHeaders.Referrer = new Uri("https://y.qq.com/");
-        LoadCookie();
-        LoadCachedProfile();
+        if (loadSavedState)
+        {
+            LoadCookie();
+            LoadCachedProfile();
+        }
     }
 
     // ---------- 账号资料 ----------

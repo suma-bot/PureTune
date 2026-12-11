@@ -10,10 +10,10 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using CloudLitePlayer.Helpers;
+using CloudLitePlayer.Effects;
 using CloudLitePlayer.Models;
 using CloudLitePlayer.Services;
 using CloudLitePlayer.Views;
-using Forms = System.Windows.Forms;
 
 namespace CloudLitePlayer;
 
@@ -61,6 +61,10 @@ public partial class MainWindow : Window
     private readonly NeteaseApiClient _api;
     private readonly AudioPlayerService _player = new();
     private readonly ImageCacheService _imageCache = new();
+    private readonly TaskbarPreviewService _taskbarPreview;
+    private readonly PlaybackRevisions _playbackRevisions = new();
+    private int _prefetchRevision; // 队列、播放模式或当前曲目变化；音质失效按源记录。
+    private long _observedNeteaseSessionRevision;
     private readonly QQMusicApiClient _qq;
     // Browsing source; the queue dispatches by each track’s source.
     private MusicSource _activeSource = MusicSource.Netease;
@@ -70,11 +74,15 @@ public partial class MainWindow : Window
     private readonly char[] _fgClassBuf = new char[64];
     private bool _isOccludedByFullscreenApp;
     private bool _isInLowPowerBackground;
+    private TrayIconService? _trayIcon;
+    private GlobalHotkeyService? _globalHotkeys;
+    private HotkeyAction? _recordingHotkeyAction;
+    private uint _showInstanceMsg;
+    private bool _isHiddenToTray;
+    private bool _isReallyExiting;
     private DateTime _lastUserInputUtc = DateTime.UtcNow;
     private DateTime _lastIdleTrimUtc = DateTime.MinValue;
     private AppSettings _settings = new();
-    private Forms.NotifyIcon? _trayIcon;
-    private WindowState _lastNonMinimizedState = WindowState.Normal;
     private AmbientPalette _lastCoverPalette = new();
     private bool _initializingSettings = true;
 
@@ -116,6 +124,10 @@ public partial class MainWindow : Window
     private bool _isNavigatingBack;
     private int _sidebarLoadingGen;
     private bool _isSidebarLoading;
+    private bool _isHeartbeatQueueActive;
+    private long _heartbeatPlaylistId;
+    private long _heartbeatLastSeedSongId;
+    private bool _isFetchingHeartbeatBatch;
     private List<LyricLine> _lyrics = [];
     private readonly LyricDisplayState _lyricDisplayState = new();
     private bool _lyricsBound;
@@ -140,16 +152,19 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _idleHideTimer;
     private Point _lastMousePos;
 
-    // 60fps damped smooth scrolling for Apple Music-like lyric motion
+    // Pure GPU composition-thread smooth scrolling for lyrics
     private double _targetLyricOffset;
     private double _currentLyricOffset;
-    private bool _isSmoothScrolling;
     private bool _isRenderHooked;
-    private long _lastRenderTicks;
     private DateTime _manualScrollUntil = DateTime.MinValue;
 
     private CancellationTokenSource? _toastCts;
     private CancellationTokenSource? _playTrackCts;
+    private TrackItem? _pendingResumeTrack;
+    private double _pendingResumeSeconds;
+    private long _lastProgressSaveTickMs;
+    private (long Revision, TrackKey Active, string Name)? _lastSavedQueue;
+    private SmtcService? _smtc;
 
     // 共享冻结缓动函数：避免每次动画在 UI 线程分配新对象，同时允许 WPF 合成线程走零拷贝快速路径
     private static readonly CubicEase SharedEaseOutCubic = FreezeEase(new CubicEase { EasingMode = EasingMode.EaseOut });
@@ -209,8 +224,14 @@ public partial class MainWindow : Window
         _qq = qq;
         AsyncImage.CacheService = _imageCache;
         InitializeComponent();
+        _taskbarPreview = new TaskbarPreviewService(this,
+            () => PrevBtn_Click(this, new RoutedEventArgs()),
+            () => PlayPauseBtn_Click(this, new RoutedEventArgs()),
+            () => NextBtn_Click(this, new RoutedEventArgs()));
 
         UserPlaylistsList.ItemsSource = _createdPlaylists;
+        if (CompactPlaylistsList != null)
+            CompactPlaylistsList.ItemsSource = _createdPlaylists;
         FavPlaylistsList.ItemsSource = _favPlaylists;
         FavAlbumsList.ItemsSource = _collectedAlbums;
         DiscoverPlaylistsGrid.ItemsSource = _discoverPlaylists;
@@ -232,7 +253,41 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
         {
             if (PresentationSource.FromVisual(this) is HwndSource src)
+            {
                 src.AddHook(WndProcHook);
+                _trayIcon = new TrayIconService(src.Handle, () => _player.IsPlaying);
+                _trayIcon.RestoreRequested += () => Dispatcher.BeginInvoke(RestoreFromTray);
+                _trayIcon.PlayPauseRequested += () => Dispatcher.BeginInvoke(() => PlayPauseBtn_Click(this, new RoutedEventArgs()));
+                _trayIcon.NextTrackRequested += () => Dispatcher.BeginInvoke(() => NextBtn_Click(this, new RoutedEventArgs()));
+                _trayIcon.ExitRequested += () => Dispatcher.BeginInvoke(ExitFromTray);
+                _trayIcon.Show("PureTune");
+
+                _globalHotkeys = new GlobalHotkeyService(src.Handle);
+                _globalHotkeys.HotkeyPressed += action => Dispatcher.BeginInvoke(() => HandleGlobalHotkeyAction(action));
+                ApplyGlobalHotkeys(showConflictToast: false);
+
+                _smtc = new SmtcService();
+                if (_smtc.Initialize(src.Handle))
+                {
+                    _smtc.PlayRequested += () => Dispatcher.BeginInvoke(() =>
+                    {
+                        if (_pendingResumeTrack != null || !_player.IsPlaying)
+                            PlayPauseBtn_Click(this, new RoutedEventArgs());
+                    });
+                    _smtc.PauseRequested += () => Dispatcher.BeginInvoke(() =>
+                    {
+                        if (_player.IsPlaying)
+                            PlayPauseBtn_Click(this, new RoutedEventArgs());
+                    });
+                    _smtc.NextRequested += () => Dispatcher.BeginInvoke(() => NextBtn_Click(this, new RoutedEventArgs()));
+                    _smtc.PreviousRequested += () => Dispatcher.BeginInvoke(() => PrevBtn_Click(this, new RoutedEventArgs()));
+                }
+
+                _showInstanceMsg = App.RegisterWindowMessageW(App.ShowInstanceMessageName);
+                ApplyGlassMaterialStyling();
+            }
+            if (Application.Current != null)
+                Application.Current.SessionEnding += OnSessionEnding;
         };
 
         SearchBox.TextChanged += async (_, _) =>
@@ -244,6 +299,8 @@ public partial class MainWindow : Window
             await TriggerSearchSuggestAsync(kw);
         };
 
+        _observedNeteaseSessionRevision = _api.SessionRevision;
+        _api.SessionChanged += OnNeteaseSessionChanged;
         _player.TrackChanged += track =>
         {
             _listeningOwner = track.Source == MusicSource.Netease ? _api.CurrentUser.UserId : 0;
@@ -255,12 +312,17 @@ public partial class MainWindow : Window
         _player.PlayStateChanged += OnPlayStateChanged;
         _player.PositionUpdated += OnPositionUpdated;
         _player.PlaybackError += msg => Dispatcher.Invoke(() => ShowToast($"播放失败：{msg}"));
-        _player.RequestPlayTrack += track => Dispatcher.Invoke(async () => await PlayTrackAsync(track));
+        _player.RequestPlayTrack += track => Dispatcher.Invoke(async () =>
+            await PlayTrackAsync(track, _player.GetResumePosition(track)?.TotalSeconds ?? 0));
         _player.GaplessTrackAdvanced += track => Dispatcher.Invoke(async () => await OnGaplessTrackAdvancedAsync(track));
         _player.RequestNextPrefetch += next => Dispatcher.Invoke(async () => await PrefetchNextTrackWithSkipAsync(next));
-        _player.StreamPlaybackFailed += (track, failedUrl) => Dispatcher.Invoke(async () => await FallbackPlayViaLocalDownloadAsync(track, failedUrl));
+        _player.PlaybackOrderChanged += OnPlaybackOrderChanged;
+        _player.StreamReconnectRequested += (track, resumePos) => Dispatcher.Invoke(async () => await ReconnectCurrentTrackAsync(track, resumePos));
 
         Loaded += MainWindow_Loaded;
+        LocationChanged += (_, _) => RefreshCurrentMonitorHz();
+        DpiChanged += (_, _) => RefreshCurrentMonitorHz(force: true);
+        Deactivated += (_, _) => SetImmersiveCursorHidden(false);
 
         _idleHideTimer = new DispatcherTimer
         {
@@ -269,21 +331,18 @@ public partial class MainWindow : Window
         _idleHideTimer.Tick += (_, _) =>
         {
             _idleHideTimer.Stop();
-            if (_isLyricsViewOpen && !_isDraggingSlider)
+            if (_isLyricsViewOpen && !_isDraggingSlider && ShouldAutoHideImmersiveControlsNow)
             {
                 SetImmersiveIdleState(true);
             }
         };
 
-        // Periodic gentle memory trim keeps long-running footprint ultra low.
-        // 最小化时连工作集一起回收（用户认可“关掉一些东西、内存变小”）；
-        // 前台使用时只做后台 GC，不动工作集，免得引起周期性掉帧。
+        // 仅后台播放时定期回收工作集；前台不强制全代 GC，以免歌词动画卡顿。
         _memoryTrimTimer = new DispatcherTimer
         {
             Interval = TimeSpan.FromSeconds(45)
         };
         _memoryTrimTimer.Tick += (_, _) => TrimIdleMemory(trimWorkingSet: true);
-        // Active playback relies on the runtime GC; only the background trim timer is periodic.
 
         _idleTrimTimer = new DispatcherTimer
         {
@@ -319,24 +378,114 @@ public partial class MainWindow : Window
         _settings.EnableAmbientMotion = true;
         ChkLyricBlur.IsChecked = _settings.EnableLyricBlur;
         ChkCloseToTray.IsChecked = _settings.CloseToTray;
+        if (ChkCoverRhythm != null)
+            ChkCoverRhythm.IsChecked = _settings.EnableCoverRhythm;
+        if (ChkLyricsVisualizer != null)
+            ChkLyricsVisualizer.IsChecked = _settings.EnableLyricsVisualizer;
+        if (ChkAutoHideMaster != null)
+            ChkAutoHideMaster.IsChecked = _settings.AutoHideImmersiveControls;
+        if (ChkAutoHideLyrics != null)
+            ChkAutoHideLyrics.IsChecked = _settings.AutoHideOnLyricsPage;
+        if (ChkAutoHideCoverFocus != null)
+            ChkAutoHideCoverFocus.IsChecked = _settings.AutoHideOnCoverFocusPage;
+        if (AutoHideSubPanel != null)
+            AutoHideSubPanel.Visibility = _settings.AutoHideImmersiveControls ? Visibility.Visible : Visibility.Collapsed;
+        if (ChkGlobalHotkeys != null)
+            ChkGlobalHotkeys.IsChecked = _settings.EnableGlobalHotkeys;
+        UpdateGlobalHotkeyVisuals();
+        SetSidebarCollapsed(_settings.IsSidebarCollapsed, animate: false);
+        InitLyricsVisualizerBars();
+        if (LyricsVisualizerHost != null)
+            LyricsVisualizerHost.Visibility = _settings.EnableLyricsVisualizer ? Visibility.Visible : Visibility.Collapsed;
         DesktopLyricsToggleBtn.Visibility = Visibility.Visible;
         UpdateDesktopLyricsToggleVisual();
 
         UpdateQualityBadgeTexts();
-        CurrentFpsText.Text = $"当前刷新率：{_settings.TargetFps} Hz";
+        CurrentFpsText.Text = FormatFpsStatusText(_settings.TargetFps);
         ApplyAmbientFrameRate(_settings.TargetFps);
+        // 首次启动且用户未手动改过玻璃强度时，检测远程桌面或低端显卡 (< Tier 2) 自动降级为 Off，其余默认 Standard
+        if (!_settings.GlassQualityUserCustomized)
+        {
+            bool lowCap = SystemParameters.IsRemoteSession || ((RenderCapability.Tier >> 16) < 2);
+            _settings.GlassIntensity = lowCap ? "Off" : "Standard";
+        }
+        else if (string.Equals(_settings.GlassIntensity, "Strong", StringComparison.OrdinalIgnoreCase))
+        {
+            _settings.GlassIntensity = "High";
+        }
+
         ApplyThemePreset(_settings.ThemePreset, save: false);
+        ApplyLyricsBackgroundStyleVisuals();
+        UpdateLyricsBgStyleVisuals();
+        UpdateGlassIntensityVisuals();
         UpdateFadePresetVisuals();
         UpdateFpsPresetVisuals();
+
+        // 恢复上次记忆的音量与静音状态（静音时滑块视觉归零，取消静音立即还原记忆音量）
+        double savedVol = Math.Clamp(_settings.Volume, 0.0, 1.0);
+        double visualVol = _settings.IsMuted ? 0.0 : savedVol;
+        _syncingVolume = true;
+        VolumeSlider.Value = visualVol;
+        if (BigVolumeSlider != null) BigVolumeSlider.Value = visualVol;
+        _player.Volume = savedVol;
+        _player.IsMuted = _settings.IsMuted;
+        UpdateMuteGlyph();
+        _syncingVolume = false;
+
         _initializingSettings = false;
     }
+
+    private int _monitorRefreshHz = AppSettingsService.GetMonitorRefreshRate();
+    private IntPtr _currentMonitorHandle;
+
+    private void RefreshCurrentMonitorHz(bool force = false)
+    {
+        try
+        {
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+
+            // 同屏拖动时直接指针比对短路返回（< 1 微秒，零内存分配、零驱动查询）
+            IntPtr hMon = AppSettingsService.GetMonitorHandleForWindow(hwnd);
+            if (!force && hMon != IntPtr.Zero && hMon == _currentMonitorHandle)
+                return;
+
+            _currentMonitorHandle = hMon;
+            int hz = AppSettingsService.GetMonitorRefreshRateForHandle(hMon);
+            if (hz != _monitorRefreshHz || force)
+            {
+                _monitorRefreshHz = hz;
+                if (CurrentFpsText != null)
+                    CurrentFpsText.Text = FormatFpsStatusText(_settings.TargetFps);
+                if (_settings.TargetFps <= 0)
+                    ApplyAmbientFrameRate(_settings.TargetFps);
+            }
+        }
+        catch { }
+    }
+
+    private int EffectiveAnimationFps => _settings.TargetFps switch
+    {
+        30 => 30,
+        60 => 60,
+        120 => 120,
+        _ => _monitorRefreshHz
+    };
+
+    private string FormatFpsStatusText(int fps) => fps switch
+    {
+        30 => "当前刷新率：30 Hz（极致省电）",
+        60 => "当前刷新率：60 Hz（标准均衡）",
+        120 => "当前刷新率：120 Hz（高刷流畅）",
+        _ => $"当前刷新率：垂直同步（{_monitorRefreshHz} Hz）"
+    };
 
     private void ApplyAmbientFrameRate(int fps)
     {
         if (Resources["AmbientGlowStoryboard"] is Storyboard sb)
         {
-            // Ambient slow drift runs smoothly at half display refresh (capped at 60) so GPU stays cool
-            Timeline.SetDesiredFrameRate(sb, Math.Clamp(fps / 2, 30, 60));
+            int eff = fps switch { 30 => 20, 60 => 30, 120 => 45, _ => Math.Clamp(_monitorRefreshHz / 2, 30, 60) };
+            Timeline.SetDesiredFrameRate(sb, eff);
         }
     }
 
@@ -391,7 +540,9 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
+        RefreshCurrentMonitorHz(force: true);
         UpdateTopBarCompactLayout();
+        _ = Task.Delay(450).ContinueWith(_ => Dispatcher.BeginInvoke(MaybeShowWhatsNewModal));
         try
         {
             await LoadInitialDataAsync();
@@ -452,7 +603,8 @@ public partial class MainWindow : Window
 
         // 恢复上次退出前播放栏显示的歌曲与队列（保持暂停状态、零音频流开销，点播放即可直接续听）
         LoadRecentTracksFromDisk();
-        RestoreLastPlayedTrack(cached);
+        RestoreLastPlaybackState(cached);
+        RestoreLastPlayedTrack(cached); // Older fork profiles may only have the startup cache.
         if (IsDesktopLyricsEnabled)
             ShowDesktopLyricsWindow();
 
@@ -922,9 +1074,9 @@ public partial class MainWindow : Window
         _queueSourceName = !string.IsNullOrWhiteSpace(cached?.LastQueueSourceName)
             ? cached.LastQueueSourceName
             : (_recentTracks.Count > 0 ? "最近播放" : string.Empty);
-        SetPlaybackQueue(restoredQueue, lastTrack);
-        _isMixedQueue = cached?.LastQueueIsMixed == true;
-        _selectedTrackKey = TrackKey.From(lastTrack);
+        SetPlaybackQueue(restoredQueue, lastTrack, mixed: cached?.LastQueueIsMixed == true);
+        _pendingResumeTrack = lastTrack;
+        _pendingResumeSeconds = 0;
         OnTrackChanged(lastTrack);
 
         if (lastTrack.DurationMs > 0)
@@ -1031,15 +1183,28 @@ public partial class MainWindow : Window
     private void UpdateNavIndicators()
     {
         if (NavDiscoverBtn == null) return;
-        var selected = IsMixedView ? NavMixedBtn : _activeViewKey switch
-        {
-            "discover" => NavDiscoverBtn,
-            CloudViewKey => NavCloudBtn,
-            _ => null
-        };
-        foreach (var button in new[] { NavDiscoverBtn, NavCloudBtn, NavMixedBtn })
-            button.FontWeight = button == selected ? FontWeights.SemiBold : FontWeights.Normal;
-        if (!IsMixedView && _activeViewKey != CloudViewKey)
+        bool cloud = _activeViewKey == CloudViewKey;
+        bool mixed = IsMixedView;
+        bool discover = _activeViewKey == "discover";
+        bool stats = _activeViewKey == "listening_stats";
+        SetNavActive(NavDiscoverBtn, NavDiscoverIndicator, NavDiscoverText, discover);
+        SetNavActive(NavCloudBtn, NavCloudIndicator, NavCloudText, cloud);
+        SetNavActive(NavMixedBtn, NavMixedIndicator, NavMixedText, mixed);
+        SetNavActive(NavStatsBtn, NavStatsIndicator, NavStatsText, stats);
+        SetNavActive(CompactDiscoverBtn, CompactDiscoverIndicator, null, discover);
+        SetNavActive(CompactCloudDiskBtn, CompactCloudDiskIndicator, null, cloud);
+        SetNavActive(CompactMixedBtn, CompactMixedIndicator, null, mixed);
+
+        bool playlist = _activeViewKey.StartsWith("pl_", StringComparison.Ordinal);
+        var playlistSource = _activeViewKey.StartsWith("pl_qq_", StringComparison.Ordinal) ? MusicSource.QQ : MusicSource.Netease;
+        foreach (var pl in _createdPlaylists)
+            pl.IsActive = playlist && pl.Source == playlistSource && pl.Id == _currentSourcePlaylistId;
+        foreach (var pl in _favPlaylists)
+            pl.IsActive = playlist && pl.Source == playlistSource && pl.Id == _currentSourcePlaylistId;
+        if (!playlist)
+            UserPlaylistsList.SelectedItem = FavPlaylistsList.SelectedItem = null;
+
+        if (!cloud && !mixed)
         {
             CancelLibraryRequest();
             LibraryTools.Visibility = LibraryNotice.Visibility = Visibility.Collapsed;
@@ -1158,6 +1323,235 @@ public partial class MainWindow : Window
         NavDiscover_Click(this, new RoutedEventArgs());
     }
 
+    private void RailSearchBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetSidebarCollapsed(false, animate: true);
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+        });
+    }
+
+    private bool _isSidebarCollapsed;
+    private int _sidebarAnimGen;
+    private bool _isSidebarAnimating;
+
+    private void SidebarCollapseBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetSidebarCollapsed(!_isSidebarCollapsed, animate: true);
+    }
+
+    private void SidebarLogo_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (_isSidebarCollapsed)
+        {
+            SetSidebarCollapsed(false, animate: true);
+            return;
+        }
+        BrandHome_Click(sender, e);
+    }
+
+    private void CompactSearchRailBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetSidebarCollapsed(false, animate: true);
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            SearchBox.Focus();
+            Keyboard.Focus(SearchBox);
+        });
+    }
+
+    private async void CompactPlaylistItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is PlaylistItem pl)
+            await OpenPlaylistAsync(pl);
+    }
+
+    private static readonly IEasingFunction SharedEaseOutQuint = CreateFrozenEase(new QuinticEase { EasingMode = EasingMode.EaseOut });
+    private static readonly IEasingFunction SharedDrawerEase = CreateFrozenEase(new PowerEase { Power = 3.6, EasingMode = EasingMode.EaseOut });
+    private static readonly IEasingFunction SharedAppleSpringRail = CreateFrozenEase(new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.30 });
+    private static readonly IEasingFunction SharedAppleSpringDrawer = CreateFrozenEase(new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.22 });
+    private static readonly IEasingFunction SharedAppleSpringContent = CreateFrozenEase(new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.14 });
+    private static readonly IEasingFunction SharedFastFadeOut = CreateFrozenEase(new QuadraticEase { EasingMode = EasingMode.EaseIn });
+
+    private static T CreateFrozenEase<T>(T ease) where T : Freezable
+    {
+        ease.Freeze();
+        return ease;
+    }
+
+    private void SetSidebarCollapsed(bool collapsed, bool animate)
+    {
+        _isSidebarCollapsed = collapsed;
+        int animGen = ++_sidebarAnimGen;
+        if (_settings.IsSidebarCollapsed != collapsed)
+        {
+            _settings.IsSidebarCollapsed = collapsed;
+            if (!_initializingSettings)
+                AppSettingsService.Save(_settings);
+        }
+
+        if (collapsed) SearchSuggestPopup.IsOpen = false;
+
+        const double WCollapsed = 64.0;
+        const double WExpanded = 248.0;
+        const double Delta = WExpanded - WCollapsed; // 184px
+
+        // Off 极速模式下侧边栏 0ms 瞬间切换
+        if (NormalizedGlassIntensity == "Off")
+            animate = false;
+
+        // 彻底移除 TranslateTransform 假位移，使用真实两列 Grid 宽度联动（右边缘全程贴死窗口右侧，绝不外溢弹回）
+        if (SidebarDrawerBackdrop != null) SidebarDrawerBackdrop.Visibility = Visibility.Collapsed;
+        if (ContentSwitchTranslate != null) { ContentSwitchTranslate.BeginAnimation(TranslateTransform.XProperty, null); ContentSwitchTranslate.X = 0; }
+        if (TopPlayerBarTranslate != null) { TopPlayerBarTranslate.BeginAnimation(TranslateTransform.XProperty, null); TopPlayerBarTranslate.X = 0; }
+        if (SidebarSlideTranslate != null) { SidebarSlideTranslate.BeginAnimation(TranslateTransform.XProperty, null); SidebarSlideTranslate.X = 0; }
+        if (MainContentContainer != null) { MainContentContainer.CacheMode = null; MainContentContainer.Margin = new Thickness(-Delta, 0, 0, 0); }
+
+        if (!animate || SidebarContainer == null || CollapsedRailContainer == null || SidebarLayoutSpacer == null)
+        {
+            _isSidebarAnimating = false;
+            if (SidebarContainer != null)
+            {
+                SidebarContainer.BeginAnimation(WidthProperty, null);
+                SidebarContainer.CacheMode = null;
+                SidebarContainer.Width = collapsed ? WCollapsed : WExpanded;
+                SidebarContainer.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+                SidebarContainer.Opacity = 1;
+            }
+            if (SidebarLayoutSpacer != null)
+            {
+                SidebarLayoutSpacer.BeginAnimation(WidthProperty, null);
+                SidebarLayoutSpacer.Width = collapsed ? 0.0 : Delta;
+            }
+            if (SidebarContent != null)
+            {
+                SidebarContent.BeginAnimation(OpacityProperty, null);
+                SidebarContent.Opacity = 1;
+                SidebarContent.IsHitTestVisible = !collapsed;
+            }
+            if (CollapsedRailContainer != null)
+            {
+                CollapsedRailContainer.BeginAnimation(OpacityProperty, null);
+                CollapsedRailContainer.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
+                CollapsedRailContainer.Opacity = 1;
+            }
+            SetLiveVisualBrushActive(NormalizedGlassIntensity == "High");
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                SyncSidebarClipRects();
+                UpdateGlassBackdropRects();
+            });
+            return;
+        }
+
+        int fps = EffectiveAnimationFps;
+        var dur = TimeSpan.FromMilliseconds(180);
+        var ease = SharedEaseOutCubic;
+        _isSidebarAnimating = true;
+
+        // 180ms 真实宽度动画期间暂停全部实时 VisualBrush + BlurEffect 重绘（底层静态模糊快照承接），杜绝掉帧
+        SetLiveVisualBrushActive(false);
+
+        SidebarContainer.BeginAnimation(WidthProperty, null);
+        SidebarLayoutSpacer.BeginAnimation(WidthProperty, null);
+        SidebarContent?.BeginAnimation(OpacityProperty, null);
+        CollapsedRailContainer.BeginAnimation(OpacityProperty, null);
+
+        // 展开第 1 帧 & 收起全程：立即隐藏窄栏、显示完整侧栏（外层 ClipToBounds + 内部锁定 246px 左对齐，零窄栏边框残留）
+        CollapsedRailContainer.Visibility = Visibility.Collapsed;
+        SidebarContainer.Visibility = Visibility.Visible;
+        SidebarContainer.Opacity = 1;
+        SidebarContainer.CacheMode = null;
+        if (SidebarContent != null)
+        {
+            SidebarContent.Opacity = 1;
+            SidebarContent.IsHitTestVisible = !collapsed;
+        }
+
+        double startSidebarW = collapsed
+            ? (SidebarContainer.ActualWidth > 1 ? SidebarContainer.ActualWidth : WExpanded)
+            : WCollapsed;
+        double targetSidebarW = collapsed ? WCollapsed : WExpanded;
+        double startSpacerW = collapsed
+            ? (SidebarLayoutSpacer.ActualWidth > 0 ? SidebarLayoutSpacer.ActualWidth : Delta)
+            : 0.0;
+        double targetSpacerW = collapsed ? 0.0 : Delta;
+
+        SidebarContainer.Width = startSidebarW;
+        SidebarLayoutSpacer.Width = startSpacerW;
+
+        var sidebarWidthAnim = new DoubleAnimation(startSidebarW, targetSidebarW, dur) { EasingFunction = ease };
+        var spacerWidthAnim = new DoubleAnimation(startSpacerW, targetSpacerW, dur) { EasingFunction = ease };
+        Timeline.SetDesiredFrameRate(sidebarWidthAnim, fps);
+        Timeline.SetDesiredFrameRate(spacerWidthAnim, fps);
+
+        sidebarWidthAnim.Completed += (_, _) =>
+        {
+            if (animGen != _sidebarAnimGen) return;
+            _isSidebarAnimating = false;
+            SidebarContainer.BeginAnimation(WidthProperty, null);
+            SidebarContainer.Width = targetSidebarW;
+            SidebarLayoutSpacer.BeginAnimation(WidthProperty, null);
+            SidebarLayoutSpacer.Width = targetSpacerW;
+
+            if (collapsed)
+            {
+                // 收起动画结束瞬间：原子切回折叠窄栏并隐藏完整侧栏
+                CollapsedRailContainer.Opacity = 1;
+                CollapsedRailContainer.Visibility = Visibility.Visible;
+                SidebarContainer.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                CollapsedRailContainer.Visibility = Visibility.Collapsed;
+                SidebarContainer.Visibility = Visibility.Visible;
+            }
+
+            // 动画结束瞬间立即恢复（仅 High 档）实时 VisualBrush 并刷新一次 Viewbox 坐标
+            SetLiveVisualBrushActive(NormalizedGlassIntensity == "High");
+            SyncSidebarClipRects();
+            UpdateGlassBackdropRects();
+        };
+
+        SidebarContainer.BeginAnimation(WidthProperty, sidebarWidthAnim);
+        SidebarLayoutSpacer.BeginAnimation(WidthProperty, spacerWidthAnim);
+    }
+
+    private void SyncSidebarClipRects()
+    {
+        if (UnifiedSidebar == null || _isSidebarAnimating) return;
+        if (SidebarGlassClipHost != null && SidebarGlassClip != null)
+            SidebarGlassClip.Rect = new Rect(0, 0, Math.Max(0, SidebarGlassClipHost.ActualWidth), Math.Max(0, SidebarGlassClipHost.ActualHeight));
+    }
+
+    private void SidebarToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetSidebarCollapsed(!_isSidebarCollapsed, animate: true);
+    }
+
+    private static void SetNavActive(Button? btn, Border? indicator, TextBlock? label, bool active)
+    {
+        if (indicator != null)
+            indicator.BeginAnimation(OpacityProperty, new DoubleAnimation(active ? 1 : 0, TimeSpan.FromMilliseconds(160)));
+        if (label != null)
+            label.FontWeight = FontWeights.Normal;
+        if (btn != null)
+        {
+            if (active)
+                btn.SetResourceReference(Control.BackgroundProperty, "ThemeHoverBrush");
+            else
+                btn.ClearValue(Control.BackgroundProperty);
+        }
+    }
+
+    private void SidebarDrawerBackdrop_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!_isSidebarCollapsed)
+            SetSidebarCollapsed(true, animate: true);
+    }
+
     private async Task LoadDiscoverAsync()
     {
         SearchSuggestPopup.IsOpen = false;
@@ -1248,8 +1642,8 @@ public partial class MainWindow : Window
         var snapshot = _recentTracks.ToList();
         if (_activeViewKey == "listening_stats")
         {
-            ReplaceCurrentTracks(snapshot);
             ViewSubtitleText.Text = $"最近播放过 {snapshot.Count} 首歌曲";
+            ReplaceCurrentTracks(snapshot);
         }
         var revision = Interlocked.Increment(ref _recentSaveRevision);
         _ = Task.Run(() =>
@@ -1269,10 +1663,19 @@ public partial class MainWindow : Window
         return disk;
     }
 
+    private bool _syncingPlaylistSelection;
+
     private async void UserPlaylistsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (IsPlaylistBatchMode || UserPlaylistsList.SelectedItem is not PlaylistItem pl)
+        if (_syncingPlaylistSelection || IsPlaylistBatchMode || UserPlaylistsList.SelectedItem is not PlaylistItem pl)
             return;
+        _syncingPlaylistSelection = true;
+        try
+        {
+            if (FavPlaylistsList != null) FavPlaylistsList.SelectedItem = null;
+            if (FavAlbumsList != null) FavAlbumsList.SelectedItem = null;
+        }
+        finally { _syncingPlaylistSelection = false; }
         await OpenPlaylistAsync(pl);
     }
 
@@ -1337,8 +1740,21 @@ public partial class MainWindow : Window
         var cacheKey = PlaylistCacheKey(pl);
         int myGen = ++_playlistOpenGen;
         _activeViewKey = cacheKey;
-        UpdateNavIndicators();
         _currentSourcePlaylistId = pl.Id;
+
+        // 立即同步展开态与收起态的选中歌单（点一次即精准高亮，无需点两次）
+        _syncingPlaylistSelection = true;
+        try
+        {
+            var createdMatch = _createdPlaylists.FirstOrDefault(x => x.Source == pl.Source && x.Id == pl.Id);
+            var favMatch = createdMatch == null ? _favPlaylists.FirstOrDefault(x => x.Source == pl.Source && x.Id == pl.Id) : null;
+            if (UserPlaylistsList != null) UserPlaylistsList.SelectedItem = createdMatch;
+            if (FavPlaylistsList != null) FavPlaylistsList.SelectedItem = favMatch;
+            if (FavAlbumsList != null) FavAlbumsList.SelectedItem = null;
+        }
+        finally { _syncingPlaylistSelection = false; }
+
+        UpdateNavIndicators();
         ShowTrackView(pl.Name, $"共 {pl.TrackCount} 首歌曲", pl.CoverUrl);
 
         var cached = await GetCachedTracksAsync(cacheKey);
@@ -1351,9 +1767,9 @@ public partial class MainWindow : Window
         if (hasCache)
         {
             // Instant 0ms switch with smooth upward reveal!
-            ReplaceCurrentTracks(cached!, animateReveal: true);
             pl.TrackCount = cached!.Count;
-            ViewSubtitleText.Text = $"共 {cached!.Count} 首歌曲";
+            ViewSubtitleText.Text = $"共 {cached.Count} 首歌曲";
+            ReplaceCurrentTracks(cached, animateReveal: true);
             SyncQqPlaylistCoverFromTracks(pl, cached!, cacheKey);
 
             // 有缓存时延迟 220ms 再发起后台网络校验：快速连续翻看多个歌单时跳过中间歌单的无效网络与磁盘开销
@@ -1390,8 +1806,8 @@ public partial class MainWindow : Window
 
             if (changed)
             {
-                ReplaceCurrentTracks(tracks, animateReveal: !hasCache);
                 ViewSubtitleText.Text = $"共 {tracks.Count} 首歌曲";
+                ReplaceCurrentTracks(tracks, animateReveal: !hasCache);
             }
         }
         catch (Exception ex)
@@ -2088,6 +2504,12 @@ public partial class MainWindow : Window
         _currentSourcePlaylistId = 0;
         var subtitlePrefix = string.IsNullOrEmpty(album.ArtistName) ? album.DateText : $"{album.ArtistName} · {album.DateText}".Trim(' ', '·');
         ShowTrackView(album.Name, string.IsNullOrEmpty(subtitlePrefix) ? $"共 {album.Size} 首歌曲" : $"{subtitlePrefix} · {album.Size} 首歌曲", album.CoverUrl);
+        if (!isQQAlbum && album.Id > 0)
+        {
+            _currentViewingAlbum = album;
+            UpdateCollectAlbumButtonVisual();
+            CollectAlbumBtn.Visibility = Visibility.Visible;
+        }
         BeginTrackListSkeleton();
         int loadingGen = BeginLoading();
         try
@@ -2400,7 +2822,7 @@ public partial class MainWindow : Window
         bool isQQ = source == MusicSource.QQ;
         LoginTitleText.Text = isQQ ? "扫码登录 QQ 音乐" : "扫码登录网易云音乐";
         if (!isQQ)
-            LoginHintText.Text = "打开手机「网易云音乐」App 扫一扫登录";
+            LoginHintText.Text = "PC 客户端模式 · 打开手机「网易云音乐」App 扫一扫登录";
         UpdateQQLoginModeTabs();
 
         LoginOverlay.Visibility = Visibility.Visible;
@@ -2433,6 +2855,7 @@ public partial class MainWindow : Window
                 var png = useWeChat
                     ? await _qq.CreateWeChatLoginQrAsync(ct)
                     : await _qq.CreateLoginQrAsync(ct);
+                ct.ThrowIfCancellationRequested();
                 if (png == null)
                     throw new InvalidOperationException("获取二维码失败，请检查网络连接");
 
@@ -2468,17 +2891,18 @@ public partial class MainWindow : Window
             else
             {
                 var key = await _api.CreateQrKeyAsync(ct);
+                ct.ThrowIfCancellationRequested();
                 if (string.IsNullOrEmpty(key))
                     throw new InvalidOperationException("获取二维码失败，请检查网络连接");
 
                 ct.ThrowIfCancellationRequested();
                 LoginQrImage.Source = QrCodeRenderer.FromText(NeteaseApiClient.GetQrLoginUrl(key));
-                LoginStatusText.Text = "请使用手机网易云音乐扫码";
+                LoginStatusText.Text = "请使用手机网易云音乐扫码（PC 客户端）";
 
                 while (!ct.IsCancellationRequested)
                 {
                     await Task.Delay(2000, ct);
-                    var (code, _) = await _api.CheckQrStatusAsync(key, ct);
+                    var (code, message) = await _api.CheckQrStatusAsync(key, ct);
                     ct.ThrowIfCancellationRequested();
                     switch (code)
                     {
@@ -2489,8 +2913,9 @@ public partial class MainWindow : Window
                         case 801:
                             LoginStatusText.Text = "等待扫码...";
                             break;
+                        case 8821:
                         case 802:
-                            LoginStatusText.Text = "已扫码，请在手机上确认登录";
+                            LoginStatusText.Text = string.IsNullOrWhiteSpace(message) ? "已扫码，请在手机上确认登录" : message;
                             break;
                         case 803:
                             FinishLogin(true);
@@ -3059,9 +3484,25 @@ public partial class MainWindow : Window
         TrackListView.Visibility = Visibility.Visible;
         HeroActionRow.Visibility = Visibility.Visible;
         AddViewToMixBtn.Visibility = VisibleIf(!IsMixedView);
+        _currentViewingAlbum = null;
+        if (CollectAlbumBtn != null) CollectAlbumBtn.Visibility = Visibility.Collapsed;
         PlaylistFilterBorder.Visibility = Visibility.Visible;
         ViewTitleText.Text = title;
         ViewSubtitleText.Text = subtitle;
+        if (ViewCategoryBadgeText != null)
+        {
+            string srcTag = _activeSource == MusicSource.QQ ? "QQ 音乐" : "网易云音乐";
+            ViewCategoryBadgeText.Text = _activeViewKey switch
+            {
+                CloudViewKey => "音乐云盘 · 网易云音乐",
+                "listening_stats" => "最近播放",
+                _ when IsMixedView => "混合歌单 · 本机",
+                var k when k.StartsWith("search_", StringComparison.Ordinal) => $"搜索结果 · {srcTag}",
+                var k when k.StartsWith("qq_album_", StringComparison.Ordinal) => "专辑 · QQ 音乐",
+                var k when k.StartsWith("album_", StringComparison.Ordinal) => "专辑 · 网易云音乐",
+                _ => $"歌单 · {srcTag}"
+            };
+        }
         // Drop delayed input and stale rows before the next page can be played.
         _filterCts?.Cancel();
         _allTracksInView = _currentTracks = [];
@@ -3081,6 +3522,8 @@ public partial class MainWindow : Window
         {
             HeroCoverBorder.Visibility = Visibility.Collapsed;
             HeroCoverImage.Source = null;
+            if (PlaylistHeaderAmbientStop != null)
+                PlaylistHeaderAmbientStop.Color = Colors.Transparent;
         }
 
         ShowTrackViewResetSkeleton();
@@ -3111,6 +3554,18 @@ public partial class MainWindow : Window
         {
             HeroCoverImage.Source = bmp;
             HeroCoverImage.BeginAnimation(OpacityProperty, new DoubleAnimation(0.3, 1.0, TimeSpan.FromMilliseconds(220)));
+
+            // 提取歌单封面主色调，给头部区域铺一层极淡（~7.5%）自然向下淡出的氛围底色
+            try
+            {
+                var palette = await Task.Run(() => ColorExtractor.Extract(bmp));
+                if (PlaylistHeaderAmbientStop != null)
+                {
+                    var c = palette.Accent;
+                    PlaylistHeaderAmbientStop.Color = Color.FromArgb(20, c.R, c.G, c.B);
+                }
+            }
+            catch { }
         }
     }
 
@@ -3125,10 +3580,13 @@ public partial class MainWindow : Window
     private readonly Dictionary<TrackKey, List<TrackItem>> _viewTrackIndex = [];
     private TrackKey? _highlightedViewKey;
 
-    private void IndexViewTracks(IEnumerable<TrackItem> tracks)
+    private void IndexViewTracks(IReadOnlyCollection<TrackItem> tracks)
     {
+        // Both full replacements and appended cloud pages retain their unfiltered row numbers.
+        int index = _allTracksInView.Count - tracks.Count;
         foreach (var t in tracks)
         {
+            t.Index = ++index;
             var key = TrackKey.From(t);
             if (!_viewTrackIndex.TryGetValue(key, out var list))
                 _viewTrackIndex[key] = list = new List<TrackItem>(1);
@@ -3144,6 +3602,7 @@ public partial class MainWindow : Window
         _viewTrackIndex.Clear();
         IndexViewTracks(tracks);
         _highlightedViewKey = _player.CurrentTrack is { } cur ? TrackKey.From(cur) : null;
+        AppendTotalDurationToSubtitle(tracks);
         ApplyPlaylistFilter(PlaylistFilterBox.Text);
         ResetTracksScrollToTop();
         EndTrackListSkeleton(animateReveal: animateReveal);
@@ -3209,6 +3668,24 @@ public partial class MainWindow : Window
         t.Artists.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
         t.Album.Contains(kw, StringComparison.OrdinalIgnoreCase);
 
+    private void AppendTotalDurationToSubtitle(List<TrackItem> tracks)
+    {
+        if (tracks.Count == 0 || ViewSubtitleText == null) return;
+        string cur = ViewSubtitleText.Text ?? string.Empty;
+        if (cur.Contains("总时长", StringComparison.Ordinal)) return;
+
+        long totalMs = 0;
+        for (int i = 0; i < tracks.Count; i++)
+            totalMs += Math.Max(0, tracks[i].DurationMs);
+        if (totalMs <= 0) return;
+
+        var ts = TimeSpan.FromMilliseconds(totalMs);
+        string durText = ts.TotalHours >= 1
+            ? $"总时长 {(int)ts.TotalHours} 小时 {ts.Minutes} 分"
+            : $"总时长 {Math.Max(1, (int)Math.Round(ts.TotalMinutes))} 分钟";
+        ViewSubtitleText.Text = string.IsNullOrWhiteSpace(cur) ? $"{tracks.Count} 首歌曲 · {durText}" : $"{cur} · {durText}";
+    }
+
     private void ApplyPlaylistFilter(string? keyword)
     {
         var kw = keyword?.Trim();
@@ -3242,8 +3719,117 @@ public partial class MainWindow : Window
         if (TracksListBox.SelectedItem is TrackItem track)
         {
             _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
-            SetPlaybackQueue(QueueSourceFor([track]), track, mixed: IsMixedListView);
+            SetPlaybackQueue(QueueSourceFor([track]), track, mixed: IsMixedView);
             await PlayTrackAsync(track);
+        }
+    }
+
+    private AlbumItem? _currentViewingAlbum;
+    private TrackItem? _pendingAddTrack;
+
+    private void UpdateCollectAlbumButtonVisual()
+    {
+        if (CollectAlbumBtn == null || _currentViewingAlbum == null) return;
+        bool collected = _collectedAlbums.Any(a => a.Id == _currentViewingAlbum.Id && a.Source == MusicSource.Netease);
+        CollectAlbumStar.Text = collected ? "★" : "☆";
+        CollectAlbumStar.Foreground = collected ? BrushNeteaseRed : (Application.Current.Resources["ThemeTextPrimary"] as Brush ?? Brushes.White);
+        CollectAlbumText.Text = collected ? "已收藏专辑" : "收藏专辑";
+    }
+
+    private async void CollectAlbumBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentViewingAlbum == null || _currentViewingAlbum.Id <= 0)
+            return;
+        if (!_api.CurrentUser.IsLoggedIn)
+        {
+            ShowToast("请先扫码登录网易云后再收藏专辑");
+            return;
+        }
+
+        var album = _currentViewingAlbum;
+        bool currentlyCollected = _collectedAlbums.Any(a => a.Id == album.Id && a.Source == MusicSource.Netease);
+        bool targetCollect = !currentlyCollected;
+
+        bool ok = await _api.ToggleCollectAlbumAsync(album.Id, targetCollect);
+        if (!ok)
+        {
+            ShowToast(targetCollect ? "收藏专辑失败，请稍后重试" : "取消收藏专辑失败，请稍后重试");
+            return;
+        }
+
+        if (targetCollect)
+        {
+            if (!_collectedAlbums.Any(a => a.Id == album.Id && a.Source == MusicSource.Netease))
+                _collectedAlbums.Insert(0, album);
+            ShowToast($"已收藏专辑《{album.Name}》");
+        }
+        else
+        {
+            var existing = _collectedAlbums.FirstOrDefault(a => a.Id == album.Id && a.Source == MusicSource.Netease);
+            if (existing != null) _collectedAlbums.Remove(existing);
+            ShowToast($"已取消收藏专辑《{album.Name}》");
+        }
+
+        AlbumsCountText.Text = _collectedAlbums.Count > 0 ? $"({_collectedAlbums.Count})" : string.Empty;
+        FavAlbumsSection.Visibility = _collectedAlbums.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateCollectAlbumButtonVisual();
+    }
+
+    private async void RowPlayNextBtn_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is FrameworkElement { Tag: TrackItem track })
+            await EnqueueTracksNextAsync([track]);
+    }
+
+    private void RowAddToPlaylistBtn_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is not FrameworkElement fe || fe.Tag is not TrackItem track)
+            return;
+
+        if (track.Source == MusicSource.QQ)
+        {
+            ShowToast("QQ 音乐暂不支持通过接口写入歌单");
+            return;
+        }
+
+        if (!_api.CurrentUser.IsLoggedIn)
+        {
+            ShowToast("请先扫码登录网易云后再收藏到歌单");
+            return;
+        }
+
+        _pendingAddTrack = track;
+        AddToPlaylistSongText.Text = $"{track.Name} - {track.Artists}";
+        var targets = _createdPlaylists.Where(p => p.Source == MusicSource.Netease && p.Id > 0).ToList();
+        AddToPlaylistList.ItemsSource = targets;
+        AddToPlaylistEmptyText.Visibility = targets.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        AddToPlaylistPopup.PlacementTarget = fe;
+        AddToPlaylistPopup.IsOpen = true;
+    }
+
+    private async void AddToPlaylistTarget_Click(object sender, RoutedEventArgs e)
+    {
+        AddToPlaylistPopup.IsOpen = false;
+        if (sender is not FrameworkElement fe || fe.Tag is not PlaylistItem playlist || _pendingAddTrack == null)
+            return;
+
+        var track = _pendingAddTrack;
+        var (ok, alreadyExists) = await _api.AddTrackToPlaylistAsync(playlist.Id, track.Id);
+        if (ok)
+        {
+            playlist.TrackCount++;
+            _playlistMemoryCache.Remove(PlaylistCacheKey(playlist));
+            ShowToast($"已收藏《{track.Name}》到「{playlist.Name}」");
+        }
+        else if (alreadyExists)
+        {
+            ShowToast($"《{track.Name}》已在「{playlist.Name}」中");
+        }
+        else
+        {
+            ShowToast("收藏到歌单失败，请稍后重试");
         }
     }
 
@@ -3254,7 +3840,7 @@ public partial class MainWindow : Window
         {
             _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
             TracksListBox.SelectedItem = track;
-            SetPlaybackQueue(QueueSourceFor([track]), track, mixed: IsMixedListView);
+            SetPlaybackQueue(QueueSourceFor([track]), track, mixed: IsMixedView);
             await PlayTrackAsync(track);
         }
     }
@@ -3412,7 +3998,7 @@ public partial class MainWindow : Window
     private void UpdateBigLikeVisual(TrackItem? track)
     {
         bool liked = track != null && (track.Source == MusicSource.QQ
-            ? _qqLikedExternalIds.Contains(track.ExternalId) || track.IsLiked
+            ? track.IsLiked || (!string.IsNullOrEmpty(track.ExternalId) && _qqLikedExternalIds.Contains(track.ExternalId))
             : _likedSongIds.Contains(track.Id) || track.IsLiked);
         var key = liked ? "IconHeartFilledGeometry" : "IconHeartOutlineGeometry";
         var geom = Application.Current.Resources[key] as Geometry;
@@ -3441,7 +4027,7 @@ public partial class MainWindow : Window
         // 列表被过滤时从“看得见的第一首”开始，但队列仍是完整列表
         var first = _currentTracks.Count > 0 ? _currentTracks[0] : source[0];
         _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
-        SetPlaybackQueue(source, first, mixed: IsMixedListView);
+        SetPlaybackQueue(source, first, mixed: IsMixedView);
         await PlayTrackAsync(first);
     }
 
@@ -3460,34 +4046,26 @@ public partial class MainWindow : Window
         }
         var picked = source[Random.Shared.Next(source.Count)];
         _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
-        SetPlaybackQueue(source, picked, mixed: IsMixedListView);
+        SetPlaybackQueue(source, picked, mixed: IsMixedView);
         await PlayTrackAsync(picked);
     }
 
-    /// <summary>
-    /// 按曲目来源解析播放地址：网易云走 _api，QQ 音乐走 _qq（需要 Cookie）。
-    /// url 为空时 error 是给用户看的原因。
-    /// </summary>
-    // 预取的播放地址：只留一条，命中后立刻作废。切歌时省掉一次网络往返。
-    private (TrackKey Key, AudioQuality Quality, string Url, AudioQuality? ActualQuality, DateTime At, long AccountEpoch)? _prefetchedUrl;
-    private TrackKey? _actualQualityTrackId;
+    // A prefetch is good only for this track, provider session and requested quality.
+    private PrefetchedPlayback? _prefetchedUrl;
+    private long _actualQualityTrackId;
+    private MusicSource _actualQualitySource;
     private AudioQuality? _actualTrackQuality;
     private bool _isMixedQueue;
-    private long _playbackEpoch;
     private long _neteaseAccountEpoch;
     private long _qqAccountEpoch;
     private long AccountEpoch(MusicSource source) => source == MusicSource.QQ ? _qqAccountEpoch : _neteaseAccountEpoch;
-    private long _qualityRequest;
-    private TrackKey? _selectedTrackKey;
-
-    private bool IsMixedListView => _activeViewKey.StartsWith("mixed:", StringComparison.Ordinal);
 
     private void SetPlaybackQueue(IEnumerable<TrackItem> tracks, TrackItem selected, bool mixed = false)
     {
         _queuePlaylistId = !mixed && selected.Source == MusicSource.Netease && ReferenceEquals(tracks, _allTracksInView)
             && _activeViewKey.StartsWith("pl_ne_", StringComparison.Ordinal) ? _currentSourcePlaylistId : 0;
         _isMixedQueue = mixed;
-        ++_playbackEpoch;
+        _isHeartbeatQueueActive = false;
         _prefetchedUrl = null;
         _player.SetQueueAndSelect(tracks, selected);
     }
@@ -3500,75 +4078,230 @@ public partial class MainWindow : Window
     {
         if (source == MusicSource.QQ) { ++_qqAccountEpoch; _qqLikedExternalIds.Clear(); }
         else { ++_neteaseAccountEpoch; _likedSongIds.Clear(); _api.ClearPlaybackUrlCache(); }
-        if (_prefetchedUrl?.Key.Source == source) _prefetchedUrl = null;
-        _player.InvalidatePreload();
-        if (_selectedTrackKey?.Source == source || _player.CurrentTrack?.Source == source)
+        _playbackRevisions.Advance(source);
+        InvalidatePlaybackArtifacts(source);
+        if (source == MusicSource.Netease) _isHeartbeatQueueActive = false;
+        if (_player.CurrentTrack?.Source == source)
         {
-            ++_playbackEpoch;
-            ++_qualityRequest;
-            _actualQualityTrackId = null;
+            ++_qualityRevision;
+            _actualTrackQuality = null;
+            _qualityChangeCts?.Cancel();
             _playTrackCts?.Cancel();
             _player.StopImmediatelyForSwitch();
+            UpdateQualityBadgeTexts();
         }
         OnLibraryAccountChanged(source);
     }
 
-    private async Task<(string? Url, AudioQuality? ActualQuality, string? Error)> ResolvePlayUrlAsync(TrackItem track, AudioQuality quality, CancellationToken ct)
+    private PlaybackCacheKey CapturePlaybackKey(TrackItem track) => new(track.Source, track.Id,
+        GetPreferredQuality(track.Source), _playbackRevisions.Get(track.Source),
+        track.Source == MusicSource.Netease ? _api.SessionRevision : -1) { LibraryTrack = TrackKey.From(track) };
+
+    // 也会在 BASS 锁/原生回调中执行：只读取原子修订号，不进入 Dispatcher 或 API 会话锁。
+    private bool IsPlaybackCurrent(PlaybackCacheKey key) => _playbackRevisions.IsCurrent(key, _api.SessionRevision);
+
+    private void OnNeteaseSessionChanged(long revision)
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            long current = _api.SessionRevision;
+            if (_isReallyExiting || current == _observedNeteaseSessionRevision) return;
+            _observedNeteaseSessionRevision = current;
+            InvalidatePlaybackArtifacts(MusicSource.Netease, sessionOnly: true);
+        });
+    }
+
+    private void OnPlaybackOrderChanged()
+    {
+        ++_prefetchRevision;
+        _prefetchedUrl = null;
+        _audioPrefetchCts?.Cancel();
+        _audioPrefetchKey = null;
+    }
+
+    private void InvalidatePlaybackArtifacts(MusicSource source, bool sessionOnly = false)
+    {
+        if (!sessionOnly && _player.CurrentTrack?.Source == source)
+            _reconnectCts?.Cancel();
+        bool Affected(PlaybackCacheKey key) => sessionOnly
+            ? key.NeteaseSessionRevision >= 0 && !IsPlaybackCurrent(key)
+            : key.Source == source || (source == MusicSource.Netease && key.NeteaseFallbackRevision >= 0);
+        if (_prefetchedUrl is { } cached && Affected(cached.Resolution.Key)) _prefetchedUrl = null;
+        if (_audioPrefetchKey is { } pending && Affected(pending))
+        {
+            _audioPrefetchCts?.Cancel();
+            _audioPrefetchKey = null;
+        }
+        foreach (var key in _bufferedAudio.Keys.Where(Affected).ToArray()) _bufferedAudio.Remove(key);
+        _player.InvalidateStalePreload();
+    }
+
+    private async Task<PlaybackResolution> ResolvePlayUrlAsync(TrackItem track, PlaybackCacheKey key, CancellationToken ct,
+        bool forceRefresh = false)
     {
         ct.ThrowIfCancellationRequested();
         if (QueueRequiresSourceAccount && !HasSourceAccount(track.Source))
-            return (null, null, track.Source == MusicSource.QQ ? "此歌单需要登录歌曲来源的 QQ 音乐账号" : "此歌单需要登录歌曲来源的网易云账号");
-        var epoch = _playbackEpoch;
-        var accountEpoch = AccountEpoch(track.Source);
-        if (_prefetchedUrl is { } cached
-            && cached.Key == TrackKey.From(track)
-            && cached.AccountEpoch == accountEpoch
-            && cached.Quality == quality
+            return new(key, null, Error: track.Source == MusicSource.QQ
+                ? "此歌单需要登录歌曲来源的 QQ 音乐账号" : "此歌单需要登录歌曲来源的网易云账号");
+        if (track.CloudOwnerId > 0 && track.CloudOwnerId != _api.CurrentUser.UserId)
+            return new(key, null, Error: "此云盘记录不属于当前登录账号，请切换到所属账号。");
+        if (!forceRefresh && _prefetchedUrl is { } cached && cached.Resolution.Key.IsTrack(track)
+            && cached.Resolution.Key.Quality == key.Quality && IsPlaybackCurrent(cached.Resolution.Key)
             && DateTime.UtcNow - cached.At < TimeSpan.FromMinutes(5))
         {
             _prefetchedUrl = null;
-            return (cached.Url, cached.ActualQuality, null);
+            return cached.Resolution;
         }
 
         if (track.Source == MusicSource.QQ)
         {
-            var (qqUrl, qqActual, qqErr) = await _qq.GetSongUrlAsync(track.ExternalId, quality, track.MediaMid, ct);
+            var (qqUrl, actual, error) = await _qq.GetSongUrlAsync(track.ExternalId, key.Quality, track.MediaMid, ct);
             ct.ThrowIfCancellationRequested();
-            if (epoch != _playbackEpoch || accountEpoch != AccountEpoch(track.Source)) throw new OperationCanceledException();
-            if (!string.IsNullOrEmpty(qqUrl))
-                return (qqUrl, qqActual, null);
-
-            ct.ThrowIfCancellationRequested();
-            if (epoch != _playbackEpoch || accountEpoch != AccountEpoch(track.Source)) throw new OperationCanceledException();
-            return (null, null, qqErr ?? "QQ 音乐未返回播放地址，请检查网络或歌曲权益");
+            return new(key, qqUrl, actual, string.IsNullOrEmpty(qqUrl)
+                ? error ?? "QQ 音乐未返回播放地址，请检查网络或歌曲权益" : null);
         }
 
+        // Private uploads use the owner's original file, never a same-ID catalog track.
         var (url, level, _) = track.CloudOwnerId > 0
             ? await _api.GetCloudSongUrlAsync(track, ct)
-            : await _api.GetSongUrlAsync(track.Id, quality, ct);
+            : forceRefresh ? await _api.RefreshSongUrlAsync(track.Id, key.Quality, ct)
+            : await _api.GetSongUrlAsync(track.Id, key.Quality, ct);
         ct.ThrowIfCancellationRequested();
-        if (epoch != _playbackEpoch || accountEpoch != AccountEpoch(track.Source)) throw new OperationCanceledException();
-        return (url, AudioQualityExtensions.FromApiLevel(level), string.IsNullOrEmpty(url)
+        return new(key, url, AudioQualityExtensions.FromApiLevel(level), string.IsNullOrEmpty(url)
             ? (!_api.CurrentUser.IsLoggedIn && track.Fee == 1 ? "请登录网易云账号并确认歌曲播放权益" : "网易云未返回播放地址，请确认歌曲版权及账号权益") : null);
     }
 
-    private async Task PlayTrackAsync(TrackItem track)
+    private void SaveLastQueueIfChanged(TrackItem activeTrack, bool force = false)
     {
+        try
+        {
+            var q = _player.Queue;
+            if (q == null || q.Count == 0) return;
+            var key = (_player.QueueRevision, TrackKey.From(activeTrack), _queueSourceName);
+            if (!force && key == _lastSavedQueue) return;
+            _lastSavedQueue = key;
+            var snapshot = q.ToList();
+            string srcName = _queueSourceName;
+            _ = Task.Run(() => AppSettingsService.SaveLastQueue(srcName, snapshot, activeTrack.Id));
+        }
+        catch { }
+    }
+
+    private void SaveLastPlaybackState(bool saveToDisk)
+    {
+        try
+        {
+            if (_player.CurrentTrack is TrackItem cur && _pendingResumeTrack == null)
+            {
+                _settings.LastTrack = SavedTrackSnapshot.FromTrack(cur);
+                _settings.LastPositionSeconds = Math.Max(0.0, _player.Position.TotalSeconds);
+            }
+            else if (_pendingResumeTrack != null)
+            {
+                _settings.LastTrack = SavedTrackSnapshot.FromTrack(_pendingResumeTrack);
+                _settings.LastPositionSeconds = Math.Max(0.0, _pendingResumeSeconds);
+            }
+            _settings.LastPlayMode = (int)_player.Mode;
+            if (saveToDisk)
+                AppSettingsService.SaveAsync(_settings);
+        }
+        catch { }
+    }
+
+    private void RestoreLastPlaybackState(StartupCacheData? cached)
+    {
+        try
+        {
+            if (Enum.IsDefined(typeof(PlayMode), _settings.LastPlayMode))
+            {
+                _player.Mode = (PlayMode)_settings.LastPlayMode;
+                UpdatePlayModeVisual();
+            }
+
+            if (_settings.LastTrack == null || string.IsNullOrWhiteSpace(_settings.LastTrack.Name))
+                return;
+
+            var track = _settings.LastTrack.ToTrackItem();
+            double totalSec = track.DurationMs > 0 ? track.DurationMs / 1000.0 : 0.0;
+            double savedSec = totalSec > 2.0
+                ? Math.Clamp(_settings.LastPositionSeconds, 0.0, totalSec - 1.0)
+                : Math.Max(0.0, _settings.LastPositionSeconds);
+
+            _pendingResumeTrack = track;
+            _pendingResumeSeconds = savedSec;
+
+            // 同时恢复上次播放队列（歌单/专辑/搜索/云盘等），切上一首/下一首和播完连播均无缝衔接
+            var (savedQueueSource, savedQueueTracks) = AppSettingsService.LoadLastQueue();
+            if (savedQueueTracks.Count == 0 && cached?.LastQueue is { Count: > 0 } legacyQueue &&
+                legacyQueue.Any(t => TrackKey.From(t) == TrackKey.From(track)))
+            {
+                savedQueueTracks = legacyQueue;
+                savedQueueSource = cached.LastQueueSourceName;
+            }
+            var matched = savedQueueTracks.FirstOrDefault(t => TrackKey.From(t) == TrackKey.From(track));
+            if (matched != null) _pendingResumeTrack = track = matched;
+            else savedQueueTracks.Insert(0, track);
+            _queueSourceName = savedQueueSource;
+            SyncLikedFlags(savedQueueTracks);
+            SetPlaybackQueue(savedQueueTracks, track,
+                mixed: cached?.LastQueueIsMixed == true && cached.LastQueueSourceName == savedQueueSource);
+            OnTrackChanged(track);
+
+            // 还原上次精准进度条位置与时间显示（暂停态静默就绪，点击播放或按空格即可从上次位置无缝续播）
+            if (totalSec > 0.0)
+            {
+                _currentProgressRatio = Math.Clamp(savedSec / totalSec, 0.0, 1.0);
+                UpdateProgressBarVisuals(_currentProgressRatio);
+                string curStr = FormatTime(TimeSpan.FromSeconds(savedSec));
+                string totStr = FormatTime(TimeSpan.FromSeconds(totalSec));
+                CurrentTimeText.Text = curStr;
+                BigCurrentTimeText.Text = curStr;
+                TotalTimeText.Text = totStr;
+                BigTotalTimeText.Text = totStr;
+                _smtc?.UpdatePlaybackState(false);
+                _smtc?.UpdateTimeline(TimeSpan.FromSeconds(savedSec), TimeSpan.FromSeconds(totalSec));
+            }
+
+            var restoreCts = _playTrackCts = new CancellationTokenSource();
+            _ = LoadArtworkAndAmbientAsync(track, restoreCts.Token);
+            _ = RestoreLastLyricsAsync(track, savedSec, restoreCts.Token);
+        }
+        catch { }
+    }
+
+    private async Task RestoreLastLyricsAsync(TrackItem track, double savedSec, CancellationToken ct)
+    {
+        try
+        {
+            await LoadLyricsAsync(track, ct);
+            if (_pendingResumeTrack is { } pending && TrackKey.From(pending) == TrackKey.From(track) && _lyrics.Count > 0)
+                UpdateActiveLyric(TimeSpan.FromSeconds(savedSec));
+        }
+        catch { }
+    }
+
+    private async Task PlayTrackAsync(TrackItem track, double startPositionSeconds = 0)
+    {
+        // 一旦开始播放任意曲目，清除启动恢复待播状态与旧断流重连任务
+        _reconnectCts?.Cancel();
+        _pendingResumeTrack = null;
+        _pendingResumeSeconds = 0;
+
         // Report previous track's actual listen duration to NetEase if played >= 15s
         _ = ReportCurrentTrackDurationIfNeeded();
 
+        ++_prefetchRevision;
+        _player.InvalidatePreload(track);
+        _qualityChangeCts?.Cancel();
         _playTrackCts?.Cancel();
         _playTrackCts?.Dispose();
         _playTrackCts = new CancellationTokenSource();
         var cts = _playTrackCts;
+        _startingTrackCts = cts;
         var ct = cts.Token;
         _scrobbledTrackId = null;
-        ++_playbackEpoch;
-        ++_qualityRequest;
-        _selectedTrackKey = TrackKey.From(track);
         _player.SelectTrack(track);
-        _player.StopImmediatelyForSwitch();
-        if (!_player.HasPreloadedTrack(track)) _player.InvalidatePreload();
 
         try
         {
@@ -3578,22 +4311,69 @@ public partial class MainWindow : Window
             var artworkTask = LoadArtworkAndAmbientAsync(track, ct);
             var lyricsTask = LoadLyricsAsync(track, ct);
 
-            var targetQuality = GetPreferredQuality(track.Source);
-            var (url, actualQuality, sourceError) = await ResolvePlayUrlAsync(track, targetQuality, ct);
-            if (ct.IsCancellationRequested)
-                return;
+            // 若下一首已预打开则直接等 PlayUrl 原子互换（省去同步 Close 阻塞）；否则立刻静音卸载旧曲。
+            if (!_player.HasPreloadedTrack(track))
+                _player.StopImmediatelyForSwitch();
 
-            if (string.IsNullOrEmpty(url))
+            TimeSpan? startPos = startPositionSeconds > 0.5 ? TimeSpan.FromSeconds(startPositionSeconds) : null;
+            if (_player.NetworkStreamingUnsupported)
             {
-                ShowToast(sourceError ?? $"《{track.Name}》暂无可用播放地址（可能需要 VIP 或版权受限）");
-                return;
+                if (!await PlayFromBufferAsync(track, cts, ct, startPos)) return;
+            }
+            else
+            {
+                bool openFailed = false;
+                var resolved = await PlaybackPreparation.PrepareAsync(() => CapturePlaybackKey(track),
+                    (key, token) =>
+                    {
+                        openFailed = false;
+                        return ResolvePlayUrlAsync(track, key, token);
+                    },
+                    async (value, token) =>
+                    {
+                        bool started = await _player.PlayUrlAsync(track, value.Url!, isLocalFile: false,
+                            isValid: () => IsPlaybackCurrent(value.Key), cancellationToken: token, startPosition: startPos);
+                        token.ThrowIfCancellationRequested();
+                        if (started || !IsPlaybackCurrent(value.Key)) return value;
+                        // 网络开流失败的本地缓冲也属于同一请求，避免错误事件另起流程覆盖新流。
+                        var buffered = await PrepareBufferedPlaybackAsync(track, value, token);
+                        token.ThrowIfCancellationRequested();
+                        if (!IsPlaybackCurrent(buffered.Key)) return buffered;
+                        if (string.IsNullOrEmpty(buffered.Url) || !File.Exists(buffered.Url))
+                            return buffered with { Url = null, Error = $"《{track.Name}》缓冲失败，请检查网络" };
+                        started = await _player.PlayUrlAsync(track, buffered.Url, isLocalFile: true,
+                            isValid: () => IsPlaybackCurrent(buffered.Key), cancellationToken: token, startPosition: startPos);
+                        token.ThrowIfCancellationRequested();
+                        openFailed = !started;
+                        if (!started) return buffered with { Url = null };
+                        _bufferedAudio[buffered.Key] = new(buffered.Url, buffered.ActualQuality);
+                        TrimBufferedAudio(buffered.Key);
+                        return buffered;
+                    }, IsPlaybackCurrent, ct);
+                if (string.IsNullOrEmpty(resolved.Url))
+                {
+                    // 最终本地开流失败由 PlaybackError 处理；旧会话产物由准备流程重试。
+                    if (!openFailed)
+                        ShowToast(resolved.Error ?? $"《{track.Name}》暂无可用播放地址（可能需要 VIP 或版权受限）");
+                    return;
+                }
+                _actualQualityTrackId = track.Id;
+                _actualQualitySource = track.Source;
+                _actualTrackQuality = resolved.ActualQuality;
+                UpdateQualityBadgeTexts();
+                if (_isHeartbeatQueueActive && _player.Mode == PlayMode.Heartbeat)
+                    _ = FetchMoreHeartbeatTracksIfNeededAsync(track);
             }
 
-            _actualQualityTrackId = TrackKey.From(track);
-            _actualTrackQuality = actualQuality;
-            UpdateQualityBadgeTexts();
-
-            _player.PlayUrl(track, url, isLocalFile: false, fadeInMs: 0);
+            ct.ThrowIfCancellationRequested();
+            if (ReferenceEquals(_startingTrackCts, cts)) _startingTrackCts = null;
+            // 切歌时异步持久化最新曲目与歌单队列（不阻塞 UI 线程）
+            _settings.LastTrack = SavedTrackSnapshot.FromTrack(track);
+            _settings.LastPositionSeconds = startPos?.TotalSeconds ?? 0.0;
+            _settings.LastPlayMode = (int)_player.Mode;
+            _lastProgressSaveTickMs = Environment.TickCount64;
+            AppSettingsService.SaveAsync(_settings);
+            SaveLastQueueIfChanged(track);
 
             // 封面/歌词失败绝不该变成未处理异常
             await Task.WhenAll(artworkTask, lyricsTask);
@@ -3607,38 +4387,36 @@ public partial class MainWindow : Window
         {
             if (!IsStaleFallback(track, cts)) ShowToast($"播放出错：{ex.Message}");
         }
+        finally
+        {
+            if (ReferenceEquals(_startingTrackCts, cts)) _startingTrackCts = null;
+        }
     }
 
-    /// <summary>
-    /// 提前把下一首的播放地址取好，切歌时直接命中缓存，做到"点了就切"。
-    /// 失败无所谓，真正播放时会重新解析。
-    /// </summary>
     /// <summary>
     /// 模块 2 & 3：当前曲目剩余 ~14 秒时按需延迟拉取下一首直链，并交由 GaplessAudioEngine 做
     /// 256KB HTTP Range 预取 + 0.5s PCM 预解码；若遇到无版权/VIP 空链自动顺延尝试再下一首，防止断流。
     /// </summary>
     private async Task PrefetchNextTrackWithSkipAsync(TrackItem initialNext)
     {
-        var epoch = _playbackEpoch;
-        var queueRev = _player.QueueRevision;
-        var current = _player.CurrentTrack is { } playing ? TrackKey.From(playing) : (TrackKey?)null;
+        int revision = _prefetchRevision;
+        var currentTrack = _player.CurrentTrack;
+        var queueRevision = _player.QueueRevision;
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             for (int offset = 1; offset <= 3; offset++)
             {
                 var candidate = offset == 1 ? initialNext : _player.PeekNextTrack(offset);
-                if (candidate == null || epoch != _playbackEpoch || queueRev != _player.QueueRevision) return;
-                if (_player.HasPreloadedTrack(candidate)) return;
-                var quality = GetPreferredQuality(candidate.Source);
-                var account = AccountEpoch(candidate.Source);
-                var (url, actualQ, _) = await ResolvePlayUrlAsync(candidate, quality, cts.Token);
-                if (epoch != _playbackEpoch || queueRev != _player.QueueRevision || account != AccountEpoch(candidate.Source)
-                    || _player.CurrentTrack is not { } now || TrackKey.From(now) != current) return;
-                if (!string.IsNullOrEmpty(url))
+                if (candidate == null || _player.HasPreloadedTrack(candidate)) return;
+                var resolved = await ResolvePlayUrlAsync(candidate, CapturePlaybackKey(candidate), cts.Token);
+                if (cts.IsCancellationRequested || revision != _prefetchRevision || queueRevision != _player.QueueRevision ||
+                    !ReferenceEquals(currentTrack, _player.CurrentTrack) || !IsPlaybackCurrent(resolved.Key)) return;
+                if (!string.IsNullOrEmpty(resolved.Url))
                 {
-                    _prefetchedUrl = (TrackKey.From(candidate), quality, url, actualQ, DateTime.UtcNow, account);
-                    _player.PreloadNextUrl(candidate, url, isLocalFile: false);
+                    _prefetchedUrl = new(resolved, DateTime.UtcNow);
+                    _player.PreloadNextUrl(candidate, resolved.Url, isLocalFile: false,
+                        isValid: () => IsPlaybackCurrent(resolved.Key));
                     return;
                 }
             }
@@ -3646,10 +4424,32 @@ public partial class MainWindow : Window
         catch { }
     }
 
-    private Task PrefetchNextTrackUrlAsync()
+    private async Task PrefetchNextTrackUrlAsync()
     {
+        var currentTrack = _player.CurrentTrack;
         var next = _player.PeekNextTrack();
-        return next == null ? Task.CompletedTask : PrefetchNextTrackWithSkipAsync(next);
+        if (next == null) return;
+        var key = CapturePlaybackKey(next);
+        if (_prefetchedUrl is { } cached && cached.Resolution.Key.IsTrack(next) &&
+            cached.Resolution.Key.Quality == key.Quality && IsPlaybackCurrent(cached.Resolution.Key) &&
+            DateTime.UtcNow - cached.At < TimeSpan.FromMinutes(5)) return;
+        int revision = _prefetchRevision;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var resolved = await ResolvePlayUrlAsync(next, key, cts.Token);
+            if (string.IsNullOrEmpty(resolved.Url) || cts.IsCancellationRequested ||
+                revision != _prefetchRevision || !ReferenceEquals(currentTrack, _player.CurrentTrack) ||
+                !IsPlaybackCurrent(resolved.Key)) return;
+            _prefetchedUrl = new(resolved, DateTime.UtcNow);
+            await Task.Delay(600, cts.Token);
+            if (!cts.IsCancellationRequested && revision == _prefetchRevision &&
+                ReferenceEquals(currentTrack, _player.CurrentTrack) &&
+                !_player.NetworkStreamingUnsupported && IsPlaybackCurrent(resolved.Key))
+                _player.PreloadNextUrl(next, resolved.Url, isLocalFile: false,
+                    isValid: () => IsPlaybackCurrent(resolved.Key));
+        }
+        catch { }
     }
 
     /// <summary>
@@ -3658,18 +4458,19 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task OnGaplessTrackAdvancedAsync(TrackItem track)
     {
+        ++_prefetchRevision;
+        _qualityChangeCts?.Cancel();
+        _actualQualityTrackId = track.Id;
+        _actualQualitySource = track.Source;
+        _actualTrackQuality = _prefetchedUrl is { } prefetched && prefetched.Resolution.Key.IsTrack(track) &&
+            IsPlaybackCurrent(prefetched.Resolution.Key) ? prefetched.Resolution.ActualQuality : null;
+        _prefetchedUrl = null;
+        UpdateQualityBadgeTexts();
         _playTrackCts?.Cancel();
         _playTrackCts?.Dispose();
         _playTrackCts = new CancellationTokenSource();
         var ct = _playTrackCts.Token;
         _scrobbledTrackId = null;
-        ++_playbackEpoch;
-        _selectedTrackKey = TrackKey.From(track);
-        _actualQualityTrackId = _selectedTrackKey;
-        _actualTrackQuality = _prefetchedUrl is { } ready && ready.Key == _selectedTrackKey &&
-            ready.Quality == GetPreferredQuality(track.Source) && ready.AccountEpoch == AccountEpoch(track.Source) ? ready.ActualQuality : null;
-        _prefetchedUrl = null;
-        UpdateQualityBadgeTexts();
 
         try
         {
@@ -3678,6 +4479,8 @@ public partial class MainWindow : Window
 
             var artworkTask = LoadArtworkAndAmbientAsync(track, ct);
             var lyricsTask = LoadLyricsAsync(track, ct);
+            if (_isHeartbeatQueueActive && _player.Mode == PlayMode.Heartbeat)
+                _ = FetchMoreHeartbeatTracksIfNeededAsync(track);
 
             await Task.WhenAll(artworkTask, lyricsTask);
         }
@@ -3685,25 +4488,139 @@ public partial class MainWindow : Window
         catch { }
     }
 
-    /// <summary>BASS 流解码失败时，仅下载此来源已授权的同一地址，再交回 BASS。</summary>
-    private async Task PlayFromBufferAsync(TrackItem track, string url, CancellationTokenSource? cts, CancellationToken ct)
+    /// <summary>本地缓冲按来源、曲目、音质及会话修订隔离。</summary>
+    private readonly Dictionary<PlaybackCacheKey, BufferedPlayback> _bufferedAudio = [];
+    private Task? _audioPrefetchTask;
+    private CancellationTokenSource? _audioPrefetchCts;
+    private PlaybackCacheKey? _audioPrefetchKey;
+
+    private async Task<PlaybackResolution> PrepareBufferedPlaybackAsync(TrackItem track, PlaybackResolution resolved, CancellationToken ct,
+        bool forceRefresh = false)
     {
-        var epoch = _playbackEpoch;
-        if (IsStaleFallback(track, cts) || (QueueRequiresSourceAccount && !HasSourceAccount(track.Source))) return;
+        if (!forceRefresh && _bufferedAudio.TryGetValue(resolved.Key, out var cached) && File.Exists(cached.Path))
+            return resolved with { Url = cached.Path, ActualQuality = cached.ActualQuality };
+        if (!forceRefresh && _audioPrefetchTask is { } pending && _audioPrefetchKey == resolved.Key)
+        {
+            await pending.WaitAsync(ct);
+            if (_bufferedAudio.TryGetValue(resolved.Key, out var ready) && File.Exists(ready.Path))
+                return resolved with { Url = ready.Path, ActualQuality = ready.ActualQuality };
+        }
+        // Download only the file authorized by the track's provider (also for private uploads).
         var file = track.Source == MusicSource.QQ
-            ? await _qq.DownloadAudioToTempFileAsync(url, track.Id, ct)
-            : await _api.DownloadAudioToTempFileAsync(url, track.Id, ct);
-        if (ct.IsCancellationRequested || epoch != _playbackEpoch || IsStaleFallback(track, cts))
+            ? await _qq.DownloadAudioToTempFileAsync(resolved.Url!, track.Id, ct)
+            : await _api.DownloadAudioToTempFileAsync(resolved.Url!, track.Id, ct);
+        if (file != null && (ct.IsCancellationRequested || !IsPlaybackCurrent(resolved.Key)))
         {
-            if (file != null) AudioCompatibilityBuffer.TryDelete(file);
-            return;
+            AudioCompatibilityBuffer.TryDelete(file);
+            ct.ThrowIfCancellationRequested();
+            return resolved with { Url = null };
         }
-        if (string.IsNullOrEmpty(file) || !File.Exists(file))
+        return resolved with { Url = file };
+    }
+
+    private async Task<bool> PlayFromBufferAsync(TrackItem track, CancellationTokenSource? cts, CancellationToken ct, TimeSpan? startPosition = null)
+    {
+        bool openFailed = false;
+        var prepared = await PlaybackPreparation.PrepareAsync(() => CapturePlaybackKey(track),
+            (key, token) =>
+            {
+                openFailed = false;
+                return ResolvePlayUrlAsync(track, key, token);
+            },
+            async (value, token) =>
+            {
+                var buffered = await PrepareBufferedPlaybackAsync(track, value, token);
+                token.ThrowIfCancellationRequested();
+                if (!IsPlaybackCurrent(buffered.Key) || string.IsNullOrEmpty(buffered.Url) || !File.Exists(buffered.Url))
+                    return buffered;
+                bool started = await _player.PlayUrlAsync(track, buffered.Url, isLocalFile: true,
+                    isValid: () => IsPlaybackCurrent(buffered.Key), cancellationToken: token, startPosition: startPosition);
+                token.ThrowIfCancellationRequested();
+                openFailed = !started;
+                return started ? buffered : buffered with { Url = null };
+            }, IsPlaybackCurrent, ct);
+        if (ct.IsCancellationRequested || IsStaleFallback(track, cts) || !IsPlaybackCurrent(prepared.Key)) return false;
+        if (string.IsNullOrEmpty(prepared.Url) || !File.Exists(prepared.Url))
         {
-            ShowToast($"《{track.Name}》同源缓冲失败，请检查网络后重试");
-            return;
+            if (!openFailed) ShowToast(prepared.Error ?? $"《{track.Name}》缓冲失败，请检查网络");
+            return false;
         }
-        _player.PlayUrl(track, file, isLocalFile: true, fadeInMs: 0);
+        _bufferedAudio[prepared.Key] = new(prepared.Url, prepared.ActualQuality);
+        TrimBufferedAudio(prepared.Key);
+        _actualQualityTrackId = track.Id;
+        _actualQualitySource = track.Source;
+        _actualTrackQuality = prepared.ActualQuality;
+        UpdateQualityBadgeTexts();
+        _ = PrefetchNextTrackAudioAsync();
+        if (_isHeartbeatQueueActive && _player.Mode == PlayMode.Heartbeat)
+            _ = FetchMoreHeartbeatTracksIfNeededAsync(track);
+        return true;
+    }
+
+    private void TrimBufferedAudio(PlaybackCacheKey keepKey)
+    {
+        foreach (var key in _bufferedAudio.Keys.ToArray())
+        {
+            if (key == keepKey || key == _audioPrefetchKey) continue;
+            var path = _bufferedAudio[key].Path;
+            _bufferedAudio.Remove(key);
+            if (_bufferedAudio.Values.Any(value => value.Path == path)) continue;
+            try { File.Delete(path); } catch { }
+        }
+    }
+
+    private Task PrefetchNextTrackAudioAsync()
+    {
+        int revision = _prefetchRevision;
+        var currentTrack = _player.CurrentTrack;
+        var next = _player.PeekNextTrack();
+        if (next == null) return Task.CompletedTask;
+        var key = CapturePlaybackKey(next);
+        var cached = _bufferedAudio.FirstOrDefault(pair => pair.Key.IsTrack(next) &&
+            pair.Key.Quality == key.Quality && IsPlaybackCurrent(pair.Key) && File.Exists(pair.Value.Path));
+        if (cached.Value != null)
+        {
+            _player.PreloadNextUrl(next, cached.Value.Path, isLocalFile: true,
+                isValid: () => IsPlaybackCurrent(cached.Key));
+            return Task.CompletedTask;
+        }
+        if (_audioPrefetchKey is { } pendingKey && pendingKey.IsTrack(next) &&
+            IsPlaybackCurrent(pendingKey) && _audioPrefetchTask is { IsCompleted: false }) return _audioPrefetchTask;
+        _audioPrefetchCts?.Cancel();
+        _audioPrefetchCts?.Dispose();
+        _audioPrefetchCts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        var ct = _audioPrefetchCts.Token;
+        _audioPrefetchKey = key;
+        return _audioPrefetchTask = DownloadNextAsync();
+
+        async Task DownloadNextAsync()
+        {
+            try
+            {
+                await Task.Delay(2500, ct);
+                if (ct.IsCancellationRequested || revision != _prefetchRevision ||
+                    !ReferenceEquals(currentTrack, _player.CurrentTrack) || !IsPlaybackCurrent(key)) return;
+                var resolved = await ResolvePlayUrlAsync(next, key, ct);
+                if (ct.IsCancellationRequested || revision != _prefetchRevision ||
+                    !ReferenceEquals(currentTrack, _player.CurrentTrack) || !IsPlaybackCurrent(resolved.Key) || string.IsNullOrEmpty(resolved.Url)) return;
+                _audioPrefetchKey = resolved.Key;
+                var file = next.Source == MusicSource.QQ
+                    ? await _qq.DownloadAudioToTempFileAsync(resolved.Url, next.Id, ct)
+                    : await _api.DownloadAudioToTempFileAsync(resolved.Url, next.Id, ct);
+                if (string.IsNullOrEmpty(file) || !File.Exists(file)) return;
+                if (ct.IsCancellationRequested || revision != _prefetchRevision ||
+                    !ReferenceEquals(currentTrack, _player.CurrentTrack) || !IsPlaybackCurrent(resolved.Key))
+                {
+                    AudioCompatibilityBuffer.TryDelete(file);
+                    return;
+                }
+                _bufferedAudio[resolved.Key] = new(file, resolved.ActualQuality);
+                if (_player.PeekNextTrack() is { } candidate && resolved.Key.IsTrack(candidate))
+                    _player.PreloadNextUrl(next, file, isLocalFile: true, isValid: () => IsPlaybackCurrent(resolved.Key));
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }
     }
 
     /// <summary>
@@ -3717,25 +4634,133 @@ public partial class MainWindow : Window
         if (cts?.IsCancellationRequested == true)
             return true;
         // CurrentTrack 已经换成别的歌（例如用户点了另一首）→ 本次降级作废
-        return _selectedTrackKey != TrackKey.From(track) || _player.CurrentTrack is not TrackItem current || TrackKey.From(current) != TrackKey.From(track);
+        return _player.CurrentTrack is not TrackItem current || TrackKey.From(current) != TrackKey.From(track);
     }
 
-    /// <summary>真实 BASS 网络流打开失败时，尝试同源同文件的本地解码兼容路径。</summary>
-    private async Task FallbackPlayViaLocalDownloadAsync(TrackItem track, string failedUrl)
+    private CancellationTokenSource? _reconnectCts;
+    private int _transportRevision;
+
+    /// <summary>弱网续连使用同一播放请求的准备与原生提交流程，保留断点并校验曲目、音质与会话。</summary>
+    private async Task ReconnectCurrentTrackAsync(TrackItem track, TimeSpan resumePos)
     {
-        var cts = _playTrackCts;
-        var ct = cts?.Token ?? CancellationToken.None;
+        var parentCts = _playTrackCts;
+        if (parentCts == null || IsStaleFallback(track, parentCts) || !_player.PlayWhenReady)
+            return;
+
+        _reconnectCts?.Cancel();
+        _reconnectCts?.Dispose();
+        using var reconnectCts = CancellationTokenSource.CreateLinkedTokenSource(parentCts.Token);
+        _reconnectCts = reconnectCts;
+        var ct = reconnectCts.Token;
+        int qualityRevision = _qualityRevision;
+        int transportRevision = _transportRevision;
+        bool IsCurrentRequest() => !ct.IsCancellationRequested && !IsStaleFallback(track, parentCts) &&
+            qualityRevision == _qualityRevision && ReferenceEquals(_reconnectCts, reconnectCts);
+        bool beganNativeOpen = false;
+        void EnsureCurrentRequest()
+        {
+            if (!IsCurrentRequest() || (!beganNativeOpen && (transportRevision != _transportRevision || !_player.PlayWhenReady)))
+                throw new OperationCanceledException(ct);
+        }
+
+        int[] backoffMs = [1500, 3000, 5000, 8000, 12000];
+        string posText = FormatTime(resumePos);
+        ShowToast($"网络波动，正在从 {posText} 自动续连…");
         try
         {
-            if (ct.IsCancellationRequested || IsStaleFallback(track, cts))
-                return;
+            for (int attempt = 0; attempt < backoffMs.Length; attempt++)
+            {
+                if (!IsCurrentRequest() || transportRevision != _transportRevision) return;
+                await Task.Delay(backoffMs[attempt], ct);
+                EnsureCurrentRequest();
+                try
+                {
+                    // 续连重新取链；上一轮缓存和过期直链均不复用。
+                    _prefetchedUrl = null;
+                    TimeSpan? seekPos = resumePos.TotalSeconds > 0.5 ? resumePos : null;
+                    var resolved = await PlaybackPreparation.PrepareAsync(() =>
+                        {
+                            EnsureCurrentRequest();
+                            return CapturePlaybackKey(track);
+                        }, ResolveReconnectUrlAsync, async (value, token) =>
+                        {
+                            EnsureCurrentRequest();
+                            if (!IsPlaybackCurrent(value.Key)) return value;
+                            beganNativeOpen = true;
+                            bool started = await _player.PlayUrlAsync(track, value.Url!, isLocalFile: false,
+                                isValid: () => IsCurrentRequest() && IsPlaybackCurrent(value.Key),
+                                cancellationToken: token, startPosition: seekPos);
+                            token.ThrowIfCancellationRequested();
+                            if (started || !IsPlaybackCurrent(value.Key)) return value;
+                            EnsureCurrentRequest();
+                            var buffered = await PrepareBufferedPlaybackAsync(track, value, token, forceRefresh: true);
+                            token.ThrowIfCancellationRequested();
+                            EnsureCurrentRequest();
+                            if (!IsPlaybackCurrent(buffered.Key)) return buffered;
+                            if (string.IsNullOrEmpty(buffered.Url) || !File.Exists(buffered.Url))
+                                return buffered with { Url = null };
+                            started = await _player.PlayUrlAsync(track, buffered.Url, isLocalFile: true,
+                                isValid: () => IsCurrentRequest() && IsPlaybackCurrent(buffered.Key),
+                                cancellationToken: token, startPosition: seekPos);
+                            token.ThrowIfCancellationRequested();
+                            if (!started) return buffered with { Url = null };
+                            _bufferedAudio[buffered.Key] = new(buffered.Url, buffered.ActualQuality);
+                            TrimBufferedAudio(buffered.Key);
+                            return buffered;
+                        }, IsPlaybackCurrent, ct);
+                    EnsureCurrentRequest();
+                    if (transportRevision != _transportRevision) return;
+                    if (string.IsNullOrEmpty(resolved.Url)) continue;
+                    _actualQualityTrackId = track.Id;
+                    _actualQualitySource = track.Source;
+                    _actualTrackQuality = resolved.ActualQuality;
+                    UpdateQualityBadgeTexts();
+                    if (!_player.IsPlaying) return;
 
-            await PlayFromBufferAsync(track, failedUrl, cts, ct);
+                    double beforeSec = _player.Position.TotalSeconds;
+                    await Task.Delay(2600, ct);
+                    EnsureCurrentRequest();
+                    if (transportRevision != _transportRevision || !_player.IsPlaying) return;
+                    double afterSec = _player.Position.TotalSeconds;
+                    if (Math.Abs(afterSec - beforeSec) > 0.15 || afterSec > resumePos.TotalSeconds + 0.2)
+                    {
+                        DiagnosticLogger.Info("AudioPlayer", $"Auto-reconnect succeeded on attempt {attempt + 1} at {posText}: {track.Name}");
+                        return;
+                    }
+                }
+                catch (OperationCanceledException) { return; }
+                catch (Exception ex)
+                {
+                    DiagnosticLogger.Warn("AudioPlayer", $"Auto-reconnect attempt {attempt + 1} failed: {ex.Message}");
+                }
+            }
+
+            if (IsCurrentRequest() && transportRevision == _transportRevision)
+            {
+                _pendingResumeTrack = track;
+                _pendingResumeSeconds = resumePos.TotalSeconds;
+                _player.StopImmediatelyForSwitch();
+                double totalSec = Math.Max(track.DurationMs / 1000.0, resumePos.TotalSeconds);
+                if (totalSec > 0)
+                {
+                    _currentProgressRatio = Math.Clamp(resumePos.TotalSeconds / totalSec, 0.0, 1.0);
+                    UpdateProgressBarVisuals(_currentProgressRatio);
+                    CurrentTimeText.Text = posText;
+                    BigCurrentTimeText.Text = posText;
+                }
+                ShowToast($"网络连接中断，恢复后点击播放即可从 {posText} 继续");
+            }
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex)
+        finally
         {
-            ShowToast($"缓冲播放失败：{ex.Message}");
+            if (ReferenceEquals(_reconnectCts, reconnectCts)) _reconnectCts = null;
+        }
+
+        Task<PlaybackResolution> ResolveReconnectUrlAsync(PlaybackCacheKey key, CancellationToken token)
+        {
+            EnsureCurrentRequest();
+            return ResolvePlayUrlAsync(track, key, token, forceRefresh: true);
         }
     }
 
@@ -3751,6 +4776,7 @@ public partial class MainWindow : Window
             if (thumb != null)
             {
                 MiniCoverImage.Source = thumb;
+                _taskbarPreview.SetArtwork(track, thumb);
                 if (!_isLyricsViewOpen)
                     BigCoverImage.Source = thumb;
             }
@@ -3768,6 +4794,7 @@ public partial class MainWindow : Window
         // Share single 400px bitmap for both mini and big covers with Apple Music crossfade + zoom-glide transition
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         MiniCoverImage.Source = bmp;
+        _taskbarPreview.SetArtwork(track, bmp);
         MiniCoverImage.BeginAnimation(OpacityProperty, new DoubleAnimation(0.55, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
 
         if (_isLyricsViewOpen && BigCoverImage.Source != null && !ReferenceEquals(BigCoverImage.Source, bmp))
@@ -3803,9 +4830,11 @@ public partial class MainWindow : Window
             BigCoverImage.BeginAnimation(OpacityProperty, new DoubleAnimation(0.55, 1.0, TimeSpan.FromMilliseconds(280)) { EasingFunction = ease });
         }
 
-        var (palette, softMesh) = await Task.Run(() => (ColorExtractor.Extract(bmp), CreateSoftMeshBitmap(bmp)), ct);
+        string bgStyle = NormalizedLyricsBgStyle;
+        var (palette, softMesh) = await Task.Run(() => (ColorExtractor.Extract(bmp), CreateSoftMeshBitmap(bmp, bgStyle)), ct);
         if (!ct.IsCancellationRequested)
         {
+            _lastCoverSourceForGlass = bmp;
             if (softMesh != null)
             {
                 _lastSoftMeshBitmap = softMesh;
@@ -3813,46 +4842,87 @@ public partial class MainWindow : Window
             }
             AnimateAmbientPalette(palette);
             PreloadNextTrackCover();
+            _ = PushSmtcThumbnailAsync(bmp, ct);
         }
     }
 
-    /// <summary>切歌时让歌词页封面流光背景平滑交叉淡入淡出（650ms），避免生硬闪切。</summary>
+    private async Task PushSmtcThumbnailAsync(System.Windows.Media.Imaging.BitmapSource bmp, CancellationToken ct)
+    {
+        if (_smtc == null || ct.IsCancellationRequested) return;
+        try
+        {
+            var bytes = await Task.Run(() =>
+            {
+                const int target = 200;
+                double scale = Math.Min((double)target / Math.Max(1, bmp.PixelWidth), (double)target / Math.Max(1, bmp.PixelHeight));
+                var scaled = scale < 0.99
+                    ? (System.Windows.Media.Imaging.BitmapSource)new System.Windows.Media.Imaging.TransformedBitmap(bmp, new ScaleTransform(scale, scale))
+                    : bmp;
+                var encoder = new System.Windows.Media.Imaging.JpegBitmapEncoder { QualityLevel = 84 };
+                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(scaled));
+                using var ms = new MemoryStream();
+                encoder.Save(ms);
+                return ms.ToArray();
+            }, ct);
+            if (!ct.IsCancellationRequested)
+                await _smtc.UpdateThumbnailAsync(bytes);
+        }
+        catch { }
+    }
+
+    private int _lyricsMeshGeneration;
+
+    /// <summary>切歌时歌词页封面背景“底图常亮 + 顶层单向淡入（350ms）”，100% 不透底且防连点竞态。</summary>
     private void ApplyLyricsMeshWithCrossfade(System.Windows.Media.Imaging.BitmapSource newMesh)
     {
-        var oldMesh = LyricsMeshImage1.Source;
-        if (oldMesh != null && !ReferenceEquals(oldMesh, newMesh) && _isLyricsViewOpen)
+        int gen = Interlocked.Increment(ref _lyricsMeshGeneration);
+        if (NormalizedLyricsBgStyle != "CinematicCover")
         {
-            LyricsMeshPrevImage.Source = oldMesh;
             LyricsMeshPrevImage.BeginAnimation(OpacityProperty, null);
-            LyricsMeshPrevImage.Opacity = 0.92;
-
+            LyricsMeshImage1.BeginAnimation(OpacityProperty, null);
+            LyricsMeshPrevImage.Source = newMesh;
+            LyricsMeshPrevImage.Opacity = 1.0;
             LyricsMeshImage1.Source = newMesh;
+            LyricsMeshImage1.Opacity = 0.0;
+            return;
+        }
+
+        var existing = (LyricsMeshImage1.Opacity > 0.5 && LyricsMeshImage1.Source != null)
+            ? LyricsMeshImage1.Source
+            : (LyricsMeshPrevImage.Source ?? LyricsMeshImage1.Source);
+        if (existing != null && !ReferenceEquals(existing, newMesh) && _isLyricsViewOpen)
+        {
+            // 下层 Prev 始终保持 1.0 不透明垫底，严禁淡出
+            LyricsMeshPrevImage.BeginAnimation(OpacityProperty, null);
+            LyricsMeshPrevImage.Source = existing;
+            LyricsMeshPrevImage.Opacity = 1.0;
+
+            // 上层 Curr(Image1) 单向从 0 -> 1 淡入，完成后固化到 Prev 并重置 Curr 透明度为 0
+            LyricsMeshImage1.BeginAnimation(OpacityProperty, null);
+            LyricsMeshImage1.Source = newMesh;
+            LyricsMeshImage1.Opacity = 0.0;
             LyricsMeshImage2.Source = newMesh;
 
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            var dur = TimeSpan.FromMilliseconds(650);
-
-            LyricsMeshImage1.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 0.92, dur) { EasingFunction = ease });
-            LyricsMeshImage2.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 0.58, dur) { EasingFunction = ease });
-
-            var prevFade = new DoubleAnimation(0.92, 0.0, dur) { EasingFunction = ease };
-            prevFade.Completed += (_, _) =>
+            var fadeIn = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(350)) { EasingFunction = SharedEaseOutCubic };
+            fadeIn.Completed += (_, _) =>
             {
-                if (ReferenceEquals(LyricsMeshImage1.Source, newMesh))
-                    LyricsMeshPrevImage.Source = null;
+                if (gen != _lyricsMeshGeneration)
+                    return;
+                LyricsMeshPrevImage.Source = newMesh;
+                LyricsMeshPrevImage.Opacity = 1.0;
+                LyricsMeshImage1.BeginAnimation(OpacityProperty, null);
+                LyricsMeshImage1.Opacity = 0.0;
             };
-            LyricsMeshPrevImage.BeginAnimation(OpacityProperty, prevFade);
+            LyricsMeshImage1.BeginAnimation(OpacityProperty, fadeIn);
         }
         else
         {
             LyricsMeshPrevImage.BeginAnimation(OpacityProperty, null);
-            LyricsMeshPrevImage.Source = null;
-            LyricsMeshPrevImage.Opacity = 0;
             LyricsMeshImage1.BeginAnimation(OpacityProperty, null);
-            LyricsMeshImage2.BeginAnimation(OpacityProperty, null);
-            LyricsMeshImage1.Opacity = 0.92;
-            LyricsMeshImage2.Opacity = 0.58;
+            LyricsMeshPrevImage.Source = newMesh;
+            LyricsMeshPrevImage.Opacity = 1.0;
             LyricsMeshImage1.Source = newMesh;
+            LyricsMeshImage1.Opacity = 0.0;
             LyricsMeshImage2.Source = newMesh;
         }
     }
@@ -3912,6 +4982,7 @@ public partial class MainWindow : Window
         _activeLyricIndex = -1;
         _currentLyricOffset = 0;
         _targetLyricOffset = 0;
+        StopSmoothScroll();
         LyricsScrollViewer.ScrollToVerticalOffset(0);
 
         if (_lyrics.Count == 0)
@@ -3938,8 +5009,14 @@ public partial class MainWindow : Window
         if (_player.CurrentTrack is { } cur && TrackKey.From(cur) != targetKey) return;
 
         _lyricsReleased = false;
+        bool blur = _settings.EnableLyricBlur && !_settings.UltraLowMemoryMode;
         foreach (var line in lines)
+        {
             line.ShowTranslation = _settings.ShowLyricsTranslation;
+            line.IsActive = false;
+            line.BlurRadius = blur ? 3.2 : 0;
+            line.LineOpacity = 0.18;
+        }
         _lyrics = lines;
         _lyricsBound = false;
         _activeLyricIndex = -1;
@@ -4016,6 +5093,12 @@ public partial class MainWindow : Window
     /// <summary>O(1) playing-row highlight transition using _viewTrackIndex instead of scanning all tracks.</summary>
     private void UpdateViewPlayingHighlight(TrackKey nextKey)
     {
+        // A newly bound view may not have an index yet; synchronize it before incremental updates.
+        if (_viewTrackIndex is not { Count: > 0 })
+        {
+            SyncPlayingFlags(_allTracksInView);
+            return;
+        }
         if (_highlightedViewKey is { } prev && _viewTrackIndex.TryGetValue(prev, out var prevRows))
             foreach (var r in prevRows) r.IsPlaying = false;
         if (_viewTrackIndex.TryGetValue(nextKey, out var nextRows))
@@ -4025,10 +5108,12 @@ public partial class MainWindow : Window
 
     private void OnTrackChanged(TrackItem track)
     {
+        _taskbarPreview.SetTrack(track);
         var nextKey = TrackKey.From(track);
         if (_lastUiTrackId == nextKey)
             return;
         _lastUiTrackId = nextKey;
+        _actualTrackQuality = null; // The new cloud owner or QQ mid may share the previous numeric ID.
         UpdateViewPlayingHighlight(nextKey);
         MiniTitleText.Text = track.Name;
         MiniArtistPlaceholder.Visibility = Visibility.Collapsed;
@@ -4045,6 +5130,12 @@ public partial class MainWindow : Window
         LyricsTranslationBtn.Visibility = Visibility.Collapsed;
 
         Title = $"{track.Name} - {track.Artists} | PureTune";
+        _trayIcon?.UpdateTooltip($"{track.Name} - {track.Artists} | PureTune");
+        _smtc?.UpdateMetadata(track.Name, track.Artists, track.Album);
+        if (track.DurationMs > 0)
+            _smtc?.UpdateTimeline(TimeSpan.Zero, TimeSpan.FromMilliseconds(track.DurationMs));
+        ClearChorusMarker();
+        _ = LoadChorusMarkerAsync(track);
 
         // Smooth text fade transition on track switch
         var fade = new DoubleAnimation(0.25, 1.0, TimeSpan.FromMilliseconds(260));
@@ -4061,6 +5152,14 @@ public partial class MainWindow : Window
 
     private void OnPlayStateChanged(bool isPlaying)
     {
+        _taskbarPreview.SetPlaying(isPlaying);
+        if (!isPlaying && _pendingResumeTrack == null && _player.CurrentTrack != null)
+            SaveLastPlaybackState(saveToDisk: true);
+
+        _smtc?.UpdatePlaybackState(isPlaying);
+        if (_player.Duration > TimeSpan.Zero)
+            _smtc?.UpdateTimeline(_player.Position, _player.Duration);
+
         _desktopLyricsWindow?.SetPlayState(isPlaying);
         var iconKey = isPlaying ? "IconPauseGeometry" : "IconPlayGeometry";
         if (Application.Current.Resources[iconKey] is Geometry geom)
@@ -4100,7 +5199,18 @@ public partial class MainWindow : Window
             _waitingToRecordRecent = false;
             RecordRecentTrack(playing);
         }
-        if (WindowState == WindowState.Minimized)
+        // 每 5 秒自动静默记录一次当前曲目与精准秒数（最小化/托盘播放期间同样生效，防异常退出丢进度）
+        if (_player.IsPlaying && _pendingResumeTrack == null && pos.TotalSeconds >= 1.0)
+        {
+            long nowMs = Environment.TickCount64;
+            if (nowMs - _lastProgressSaveTickMs >= 5000)
+            {
+                _lastProgressSaveTickMs = nowMs;
+                SaveLastPlaybackState(saveToDisk: true);
+            }
+        }
+
+        if (_isInLowPowerBackground)
         {
             if (_desktopLyricsWindow?.IsVisible == true)
                 UpdateDesktopLyricPosition(pos);
@@ -4152,9 +5262,92 @@ public partial class MainWindow : Window
         if (_isLyricsViewOpen && BigProgressScale != null) BigProgressScale.ScaleX = ratio;
     }
 
+    private TrackKey? _currentChorusTrack;
+    private long _currentChorusStartMs;
+    private double _currentChorusRatio = -1;
+    private CancellationTokenSource? _chorusCts;
+
+    private void ClearChorusMarker()
+    {
+        _chorusCts?.Cancel();
+        _currentChorusTrack = null;
+        _currentChorusStartMs = 0;
+        _currentChorusRatio = -1;
+        if (MiniChorusMarker != null) MiniChorusMarker.Visibility = Visibility.Collapsed;
+        if (BigChorusMarker != null) BigChorusMarker.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task LoadChorusMarkerAsync(TrackItem track)
+    {
+        if (track.Source != MusicSource.Netease || track.Id < 0 || _api == null)
+            return;
+
+        _chorusCts?.Cancel();
+        _chorusCts?.Dispose();
+        _chorusCts = new CancellationTokenSource();
+        var ct = _chorusCts.Token;
+        var identity = TrackKey.From(track);
+        try
+        {
+            var chorus = await _api.GetSongChorusAsync(track.Id, ct);
+            if (ct.IsCancellationRequested || _lastUiTrackId != identity || chorus == null)
+                return;
+
+            long durationMs = track.DurationMs > 0 ? track.DurationMs : (long)_player.Duration.TotalMilliseconds;
+            if (durationMs <= 0 || chorus.Value.StartMs <= 1000 || chorus.Value.StartMs >= durationMs - 2000)
+                return;
+
+            _currentChorusTrack = identity;
+            _currentChorusStartMs = chorus.Value.StartMs;
+            _currentChorusRatio = Math.Clamp((double)_currentChorusStartMs / durationMs, 0.02, 0.98);
+            string tip = $"副歌 {FormatTime(TimeSpan.FromMilliseconds(_currentChorusStartMs))}（点击跳转）";
+
+            if (MiniChorusMarker != null)
+            {
+                MiniChorusMarker.ToolTip = tip;
+                MiniChorusMarker.Visibility = Visibility.Visible;
+            }
+            if (BigChorusMarker != null)
+            {
+                BigChorusMarker.ToolTip = tip;
+                BigChorusMarker.Visibility = Visibility.Visible;
+            }
+            UpdateChorusMarkerPositions();
+        }
+        catch (OperationCanceledException) { }
+        catch { }
+    }
+
+    private void UpdateChorusMarkerPositions()
+    {
+        if (_currentChorusRatio < 0)
+            return;
+        if (MiniProgressTrack != null && MiniChorusTranslate != null && MiniProgressTrack.ActualWidth > 0)
+            MiniChorusTranslate.X = Math.Clamp(MiniProgressTrack.ActualWidth * _currentChorusRatio - 3.0, 0, Math.Max(0, MiniProgressTrack.ActualWidth - 6.0));
+        if (BigProgressTrack != null && BigChorusTranslate != null && BigProgressTrack.ActualWidth > 0)
+            BigChorusTranslate.X = Math.Clamp(BigProgressTrack.ActualWidth * _currentChorusRatio - 4.5, 0, Math.Max(0, BigProgressTrack.ActualWidth - 9.0));
+    }
+
+    private void ChorusMarker_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_currentChorusStartMs <= 0 || _player.CurrentTrack is not TrackItem track ||
+            _currentChorusTrack != TrackKey.From(track))
+            return;
+        e.Handled = true;
+        var target = TimeSpan.FromMilliseconds(_currentChorusStartMs);
+        SeekCurrentTrack(target);
+        if (_currentChorusRatio >= 0)
+        {
+            _currentProgressRatio = _currentChorusRatio;
+            UpdateProgressBarVisuals(_currentProgressRatio);
+        }
+        ShowToast($"已跳转至副歌 {FormatTime(target)}");
+    }
+
     private void ProgressTrack_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         UpdateProgressBarVisuals(_currentProgressRatio);
+        UpdateChorusMarkerPositions();
     }
 
     private void UpdateActiveLyric(TimeSpan pos)
@@ -4184,21 +5377,17 @@ public partial class MainWindow : Window
             _lyrics[i].BlurRadius = !useBlur ? 0.0 : dist switch
             {
                 0 => 0.0,
-                1 => 1.2,
-                2 => 2.5,
-                3 => 3.8,
-                4 => 4.8,
-                <= 6 => 5.5,
-                _ => 0.0 // Off-screen lines use zero shader cost
+                1 => 1.5,
+                _ => 3.2
             };
 
             _lyrics[i].LineOpacity = dist switch
             {
                 0 => 1.0,
-                1 => 0.50,
+                1 => 0.52,
                 2 => 0.34,
                 3 => 0.24,
-                _ => 0.16
+                _ => 0.18
             };
         }
 
@@ -4215,65 +5404,75 @@ public partial class MainWindow : Window
 
         try
         {
+            // 先把可能进行中的 GPU 位移合并回当前视觉位置，保证快速连续切句/快节奏说唱也零跳动
+            double currentVisualY = LyricsScrollTranslate?.Y ?? 0.0;
+            double prevOffset = LyricsScrollViewer.VerticalOffset;
+
             var transform = container.TransformToAncestor(LyricsScrollViewer);
             var point = transform.Transform(new Point(0, 0));
-            // Position active lyric slightly below center-top (46% of lyric viewport) so it sits comfortably below the song title/artist
-            double desiredOffset = LyricsScrollViewer.VerticalOffset + point.Y
+            // point.Y 已包含 currentVisualY，减去 currentVisualY 得到真实布局坐标
+            double desiredOffset = prevOffset + (point.Y - currentVisualY)
                                    - (LyricsScrollViewer.ViewportHeight * 0.46)
                                    + (container.ActualHeight / 2.0);
-            _targetLyricOffset = Math.Clamp(desiredOffset, 0, LyricsScrollViewer.ScrollableHeight);
-            _currentLyricOffset = LyricsScrollViewer.VerticalOffset;
-            StartSmoothScroll();
+            double targetOffset = Math.Clamp(desiredOffset, 0, LyricsScrollViewer.ScrollableHeight);
+            double delta = targetOffset - prevOffset;
+
+            if (Math.Abs(delta) < 0.5 && Math.Abs(currentVisualY) < 0.5)
+                return;
+
+            // 核心黑科技：一次性提交最终 VerticalOffset（仅 1 次布局），同时反向设 TranslateTransform.Y 抵消视觉位移，
+            // 再交给 WPF 硬件合成线程做纯 GPU DoubleAnimation（460ms 滚动全程 0 次布局、0 次 UI 线程回调、锁死原生高刷！）
+            LyricsScrollViewer.ScrollToVerticalOffset(targetOffset);
+            _currentLyricOffset = targetOffset;
+            _targetLyricOffset = targetOffset;
+
+            if (LyricsScrollTranslate != null)
+            {
+                // 从顶部跨几十行回跳到当前句时，将视觉滑入距离限制在 ±260px 内，避免整首 50 行同时高速扫过屏幕拖垮渲染线程
+                double startY = Math.Clamp(delta + currentVisualY, -260.0, 260.0);
+                // 460ms 歌词滑动期间暂缓每帧律动/海浪/背景重绘，把 GPU 合成线程 100% 让给歌词滚动
+                _lyricScrollAnimUntilTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.48);
+                LyricsScrollTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+                LyricsScrollTranslate.Y = startY;
+                var slide = new DoubleAnimation(startY, 0.0, TimeSpan.FromMilliseconds(460))
+                {
+                    EasingFunction = SharedEaseOutCubic
+                };
+                Timeline.SetDesiredFrameRate(slide, EffectiveAnimationFps);
+                LyricsScrollTranslate.BeginAnimation(TranslateTransform.YProperty, slide);
+            }
         }
         catch { }
     }
 
     private void StartSmoothScroll()
     {
-        _isSmoothScrolling = true;
-        _lastRenderTicks = Stopwatch.GetTimestamp();
-        if (!_isRenderHooked)
-        {
-            _isRenderHooked = true;
-            CompositionTarget.Rendering += OnCompositionRendering;
-        }
+        // 已升级为纯 GPU 合成线程 TranslateTransform 动画，不再挂 CompositionTarget.Rendering 每帧触发 ScrollViewer 布局
     }
 
     private void StopSmoothScroll()
     {
-        _isSmoothScrolling = false;
         if (_isRenderHooked)
         {
             _isRenderHooked = false;
             CompositionTarget.Rendering -= OnCompositionRendering;
         }
+        if (LyricsScrollTranslate != null)
+        {
+            double visualY = LyricsScrollTranslate.Y;
+            LyricsScrollTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+            LyricsScrollTranslate.Y = 0.0;
+            if (Math.Abs(visualY) > 0.5 && LyricsScrollViewer != null)
+            {
+                double aligned = Math.Clamp(LyricsScrollViewer.VerticalOffset - visualY, 0, LyricsScrollViewer.ScrollableHeight);
+                LyricsScrollViewer.ScrollToVerticalOffset(aligned);
+            }
+        }
     }
 
     private void OnCompositionRendering(object? sender, EventArgs e)
     {
-        if (!_isSmoothScrolling || !_isLyricsViewOpen)
-        {
-            StopSmoothScroll();
-            return;
-        }
-
-        long now = Stopwatch.GetTimestamp();
-        double dt = Math.Clamp((now - _lastRenderTicks) / (double)Stopwatch.Frequency, 0.001, 0.05);
-        _lastRenderTicks = now;
-
-        double diff = _targetLyricOffset - _currentLyricOffset;
-        if (Math.Abs(diff) < 0.35)
-        {
-            _currentLyricOffset = _targetLyricOffset;
-            LyricsScrollViewer.ScrollToVerticalOffset(_currentLyricOffset);
-            StopSmoothScroll();
-            return;
-        }
-
-        // Frame-rate independent exponential spring damping (identical silky curve on 60Hz / 120Hz / 144Hz!)
-        double factor = 1.0 - Math.Exp(-9.5 * dt);
-        _currentLyricOffset += diff * factor;
-        LyricsScrollViewer.ScrollToVerticalOffset(_currentLyricOffset);
+        StopSmoothScroll();
     }
 
     private void LyricsScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
@@ -4287,7 +5486,7 @@ public partial class MainWindow : Window
         if (sender is FrameworkElement fe && fe.Tag is LyricLine line)
         {
             _manualScrollUntil = DateTime.MinValue;
-            _player.Seek(line.Time);
+            SeekCurrentTrack(line.Time);
         }
     }
 
@@ -4295,60 +5494,96 @@ public partial class MainWindow : Window
 
     #region Immersive Lyrics View & Ambient Animations
 
+    private int _openLyricsAnimGen;
+
     private void OpenLyricsView_Click(object sender, RoutedEventArgs e)
     {
         if (_isLyricsViewOpen) return;
         _isLyricsViewOpen = true;
+        int animGen = ++_openLyricsAnimGen;
         UpdateNavIndicators();
-        ImmersiveLyricsLayer.Visibility = Visibility.Visible;
-        BigCurrentTimeText.Text = CurrentTimeText.Text;
-        if (BigProgressScale != null) BigProgressScale.ScaleX = _currentProgressRatio;
 
-        // 打开时仅给大封面挂位图缓存（配合节拍律动零掉帧）；完全淡入后隐藏底层主壳体避免隐藏态 VisualBrush/BlurEffect 空耗 CPU
-        ImmersiveLyricsLayer.CacheMode = null;
-        BigCoverContainer.CacheMode = new BitmapCache();
-        var openFade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(320)) { EasingFunction = SharedEaseOutCubic };
-        openFade.Completed += (_, _) =>
-        {
-            if (_isLyricsViewOpen && !_isInLowPowerBackground)
-                MainShellGrid.Visibility = Visibility.Hidden;
-        };
-        ImmersiveLyricsLayer.BeginAnimation(OpacityProperty, openFade);
-        LyricsLayerTranslate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(48, 0, TimeSpan.FromMilliseconds(360)) { EasingFunction = SharedEaseOutCubic });
-
-        if (_settings.EnableAmbientMotion && !_settings.UltraLowMemoryMode && Resources["AmbientGlowStoryboard"] is Storyboard sb)
-        {
-            sb.Begin(this, true);
-            _ambientPaused = false;
-        }
-
-        StartCoverRhythm();
-
+        // 先完成歌词绑定与状态同步，避免在 280ms 进场动画期间触发布局与重绘
         if (!_lyricsBound)
             BindLyricsToVisualTree();
         UpdateActiveLyric(_player.Position);
-        if (_activeLyricIndex >= 0)
+
+        BigCurrentTimeText.Text = CurrentTimeText.Text;
+        if (BigProgressScale != null) BigProgressScale.ScaleX = _currentProgressRatio;
+        BigCoverContainer.CacheMode = new BitmapCache { RenderAtScale = 1.25 };
+
+        // 进场过渡期间暂缓动态背景/频谱海浪/封面律动，整层挂 0.75x GPU 纹理滑入淡入（4K/2K 显存拷贝减半，落定瞬间切回 1:1 原生锐利）
+        PauseAmbientMotion();
+        if (LyricsVisualizerHost != null)
+            LyricsVisualizerHost.Visibility = Visibility.Collapsed;
+        ImmersiveLyricsLayer.CacheMode = new BitmapCache { RenderAtScale = 0.75 };
+        ImmersiveLyricsLayer.Opacity = 0;
+        ImmersiveLyricsLayer.Visibility = Visibility.Visible;
+
+        int openFps = EffectiveAnimationFps;
+        var openFade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(240)) { EasingFunction = SharedEaseOutCubic };
+        Timeline.SetDesiredFrameRate(openFade, openFps);
+        var openSlide = new DoubleAnimation(36, 0, TimeSpan.FromMilliseconds(260)) { EasingFunction = SharedEaseOutExpo };
+        Timeline.SetDesiredFrameRate(openSlide, openFps);
+        openSlide.Completed += (_, _) =>
         {
-            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => ScrollLyricToCenter(_activeLyricIndex));
-        }
+            if (!_isLyricsViewOpen || animGen != _openLyricsAnimGen) return;
+            ImmersiveLyricsLayer.CacheMode = null;
+            if (!_isInLowPowerBackground)
+                MainShellGrid.Visibility = Visibility.Hidden;
+
+            UpdateChorusMarkerPositions();
+            if (_activeLyricIndex >= 0)
+                ScrollLyricToCenter(_activeLyricIndex);
+
+            if (LyricsVisualizerHost != null)
+                LyricsVisualizerHost.Visibility = _settings.EnableLyricsVisualizer ? Visibility.Visible : Visibility.Collapsed;
+
+            if (_settings.EnableAmbientMotion && !_settings.UltraLowMemoryMode && Resources["AmbientGlowStoryboard"] is Storyboard sb)
+            {
+                sb.Begin(this, true);
+                _ambientPaused = false;
+            }
+            StartCoverRhythm();
+        };
+
+        ImmersiveLyricsLayer.BeginAnimation(OpacityProperty, openFade);
+        LyricsLayerTranslate.BeginAnimation(TranslateTransform.YProperty, openSlide);
 
         SetImmersiveIdleState(false);
+        SetImmersiveCursorHidden(false);
         _idleHideTimer.Stop();
         _idleHideTimer.Start();
     }
 
     private bool _isCoverFocusMode;
 
+    private bool ShouldAutoHideImmersiveControlsNow =>
+        _settings.AutoHideImmersiveControls &&
+        (_isCoverFocusMode ? _settings.AutoHideOnCoverFocusPage : _settings.AutoHideOnLyricsPage);
+
+    private void SyncImmersiveAutoHideTimer()
+    {
+        if (!_isLyricsViewOpen) return;
+        if (!ShouldAutoHideImmersiveControlsNow)
+            SetImmersiveIdleState(false);
+        _idleHideTimer.Stop();
+        _idleHideTimer.Start();
+    }
+
     private void BigCover_Click(object sender, MouseButtonEventArgs e)
     {
         if (!_isLyricsViewOpen)
             return;
         SetCoverFocusMode(!_isCoverFocusMode, animate: true);
+        SyncImmersiveAutoHideTimer();
     }
 
     private int _coverFocusAnimGen;
+    private long _coverFocusAnimUntilTicks;
+    private long _lyricScrollAnimUntilTicks;
 
-    /// <summary>纯享封面模式：点击封面平滑放大并居中，右侧歌词挂临时 BitmapCache 整张 GPU 淡出隐去，144fps 丝滑过渡。</summary>
+    /// <summary>纯享封面模式：过渡期间将全屏 7 层流光背景压成 1 张 0.5x GPU 纹理、右侧歌词免重排单纹理淡入淡出，彻底消除全屏来回切换掉帧。</summary>
     private void SetCoverFocusMode(bool enabled, bool animate)
     {
         _isCoverFocusMode = enabled;
@@ -4362,7 +5597,10 @@ public partial class MainWindow : Window
 
         if (!animate)
         {
+            _coverFocusAnimUntilTicks = 0;
+            ImmersiveBackdropHost.CacheMode = null;
             ImmersiveRightLyricsColumn.CacheMode = null;
+            ImmersiveControlsPanel.CacheMode = null;
             ImmersiveLeftColumnTranslate.BeginAnimation(TranslateTransform.XProperty, null);
             ImmersiveLeftColumnTranslate.X = targetX;
             BigCoverFocusScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
@@ -4377,60 +5615,70 @@ public partial class MainWindow : Window
             ImmersiveControlsTranslate.Y = targetCtrlY;
             ImmersiveRightLyricsColumn.BeginAnimation(OpacityProperty, null);
             ImmersiveRightLyricsColumn.Opacity = enabled ? 0.0 : 1.0;
+            ImmersiveRightLyricsColumn.Visibility = Visibility.Visible;
             ImmersiveLyricsTranslate.BeginAnimation(TranslateTransform.XProperty, null);
-            ImmersiveLyricsTranslate.X = enabled ? 36.0 : 0.0;
+            ImmersiveLyricsTranslate.X = enabled ? 28.0 : 0.0;
             LyricsTranslationBtn.BeginAnimation(OpacityProperty, null);
             LyricsTranslationBtn.Opacity = enabled ? 0.0 : 1.0;
             return;
         }
 
-        // 过渡期间为含多行 BlurEffect 的右侧歌词列挂载临时 BitmapCache，整列作为单张 GPU 纹理淡入淡出，彻底消除掉帧
+        int fps = EffectiveAnimationFps;
+        int durMs = enabled ? 420 : 400;
+        var dur = TimeSpan.FromMilliseconds(durMs);
+
+        // 过渡期间暂缓背景漂移 + 律动，并仅在此 400ms 内把背景临时压为 1 张 0.5x GPU 纹理（动画结束立即摘掉避免动态重绘抖动）
+        _coverFocusAnimUntilTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * ((durMs + 40) / 1000.0));
+        PauseAmbientMotion();
+        ImmersiveBackdropHost.CacheMode = new BitmapCache { RenderAtScale = 0.5 };
+        ImmersiveControlsPanel.CacheMode = new BitmapCache { EnableClearType = true };
+        ImmersiveRightLyricsColumn.Visibility = Visibility.Visible;
         ImmersiveRightLyricsColumn.CacheMode = new BitmapCache();
 
-        var dur = TimeSpan.FromMilliseconds(enabled ? 520 : 480);
-        ImmersiveLeftColumnTranslate.BeginAnimation(TranslateTransform.XProperty,
-            new DoubleAnimation(targetX, dur) { EasingFunction = SharedEaseOutExpo });
-        BigCoverFocusScale.BeginAnimation(ScaleTransform.ScaleXProperty,
-            new DoubleAnimation(targetScale, dur) { EasingFunction = SharedEaseOutExpo });
-        BigCoverFocusScale.BeginAnimation(ScaleTransform.ScaleYProperty,
-            new DoubleAnimation(targetScale, dur) { EasingFunction = SharedEaseOutExpo });
-        BigCoverAuraFocusScale.BeginAnimation(ScaleTransform.ScaleXProperty,
-            new DoubleAnimation(targetScale, dur) { EasingFunction = SharedEaseOutExpo });
-        BigCoverAuraFocusScale.BeginAnimation(ScaleTransform.ScaleYProperty,
-            new DoubleAnimation(targetScale, dur) { EasingFunction = SharedEaseOutExpo });
-        ImmersiveControlsTranslate.BeginAnimation(TranslateTransform.YProperty,
-            new DoubleAnimation(targetCtrlY, dur) { EasingFunction = SharedEaseOutExpo });
+        DoubleAnimation MakeAnim(double to, TimeSpan d, IEasingFunction ease, TimeSpan? begin = null)
+        {
+            var a = new DoubleAnimation(to, d) { EasingFunction = ease };
+            if (begin.HasValue) a.BeginTime = begin.Value;
+            Timeline.SetDesiredFrameRate(a, fps);
+            return a;
+        }
+
+        var moveX = MakeAnim(targetX, dur, SharedEaseOutExpo);
+        moveX.Completed += (_, _) =>
+        {
+            if (animGen == _coverFocusAnimGen)
+            {
+                ImmersiveBackdropHost.CacheMode = null;
+                ImmersiveControlsPanel.CacheMode = null;
+                ImmersiveRightLyricsColumn.CacheMode = null;
+                ResumeAmbientMotion();
+            }
+        };
+        ImmersiveLeftColumnTranslate.BeginAnimation(TranslateTransform.XProperty, moveX);
+        BigCoverFocusScale.BeginAnimation(ScaleTransform.ScaleXProperty, MakeAnim(targetScale, dur, SharedEaseOutExpo));
+        BigCoverFocusScale.BeginAnimation(ScaleTransform.ScaleYProperty, MakeAnim(targetScale, dur, SharedEaseOutExpo));
+        BigCoverAuraFocusScale.BeginAnimation(ScaleTransform.ScaleXProperty, MakeAnim(targetScale, dur, SharedEaseOutExpo));
+        BigCoverAuraFocusScale.BeginAnimation(ScaleTransform.ScaleYProperty, MakeAnim(targetScale, dur, SharedEaseOutExpo));
+        ImmersiveControlsTranslate.BeginAnimation(TranslateTransform.YProperty, MakeAnim(targetCtrlY, dur, SharedEaseOutExpo));
 
         if (enabled)
         {
-            var hideDur = TimeSpan.FromMilliseconds(260);
-            var hideFade = new DoubleAnimation(0.0, hideDur) { EasingFunction = SharedEaseOutCubic };
-            hideFade.Completed += (_, _) =>
-            {
-                if (animGen == _coverFocusAnimGen)
-                    ImmersiveRightLyricsColumn.CacheMode = null;
-            };
-            ImmersiveRightLyricsColumn.BeginAnimation(OpacityProperty, hideFade);
-            ImmersiveLyricsTranslate.BeginAnimation(TranslateTransform.XProperty,
-                new DoubleAnimation(36.0, hideDur) { EasingFunction = SharedEaseOutCubic });
-            LyricsTranslationBtn.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = SharedEaseOutCubic });
+            var hideDur = TimeSpan.FromMilliseconds(150);
+            ImmersiveRightLyricsColumn.BeginAnimation(OpacityProperty, MakeAnim(0.0, hideDur, SharedEaseOutCubic));
+            ImmersiveLyricsTranslate.BeginAnimation(TranslateTransform.XProperty, MakeAnim(24.0, hideDur, SharedEaseOutCubic));
+            LyricsTranslationBtn.BeginAnimation(OpacityProperty, MakeAnim(0.0, TimeSpan.FromMilliseconds(120), SharedEaseOutCubic));
         }
         else
         {
-            var showDur = TimeSpan.FromMilliseconds(380);
-            var delay = TimeSpan.FromMilliseconds(90);
+            var showDur = TimeSpan.FromMilliseconds(260);
+            var delay = TimeSpan.FromMilliseconds(80);
             var showFade = new DoubleAnimation(0.0, 1.0, showDur) { EasingFunction = SharedEaseOutExpo, BeginTime = delay };
-            showFade.Completed += (_, _) =>
-            {
-                if (animGen == _coverFocusAnimGen)
-                    ImmersiveRightLyricsColumn.CacheMode = null;
-            };
+            Timeline.SetDesiredFrameRate(showFade, fps);
             ImmersiveRightLyricsColumn.BeginAnimation(OpacityProperty, showFade);
-            ImmersiveLyricsTranslate.BeginAnimation(TranslateTransform.XProperty,
-                new DoubleAnimation(36.0, 0.0, showDur) { EasingFunction = SharedEaseOutExpo, BeginTime = delay });
-            LyricsTranslationBtn.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(260)) { EasingFunction = SharedEaseOutCubic, BeginTime = delay });
+            var showSlide = new DoubleAnimation(24.0, 0.0, showDur) { EasingFunction = SharedEaseOutExpo, BeginTime = delay };
+            Timeline.SetDesiredFrameRate(showSlide, fps);
+            ImmersiveLyricsTranslate.BeginAnimation(TranslateTransform.XProperty, showSlide);
+            LyricsTranslationBtn.BeginAnimation(OpacityProperty, MakeAnim(1.0, TimeSpan.FromMilliseconds(200), SharedEaseOutCubic, delay));
         }
     }
 
@@ -4447,6 +5695,7 @@ public partial class MainWindow : Window
         StopCoverRhythm();
         _idleHideTimer.Stop();
         SetImmersiveIdleState(false);
+        SetImmersiveCursorHidden(false);
 
         // 收起时掉帧的主因：整层透明度动画会让每一帧都对「多行模糊歌词 + 环境光」重新合成。
         // 只在这 200ms 里挂一张位图缓存（退场期间内容是静止的），合成从"逐行重算模糊"降成一次位图混合，
@@ -4463,7 +5712,6 @@ public partial class MainWindow : Window
                 ImmersiveLyricsLayer.CacheMode = null;
                 BigCoverContainer.CacheMode = null;
                 BigCoverPrevImage.Source = null;
-                LyricsMeshPrevImage.Source = null;
                 ImmersiveLyricsLayer.Visibility = Visibility.Collapsed;
                 // 歌词页收起后卸载隐藏的歌词行可视化容器（保留纯文本 _lyrics，再打开 <2ms 瞬时重建）
                 if (_lyricsBound)
@@ -4548,7 +5796,7 @@ public partial class MainWindow : Window
                 ShellAmbientMid.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromRgb(255, 255, 255), dur));
                 ShellAmbientEnd.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromRgb(250, 250, 250), dur));
                 SidebarGlassTint.Background = FreezeBrush(Color.FromArgb(228, 255, 255, 255));
-                QueuePanel.Background = FreezeBrush(Color.FromArgb(248, 255, 255, 255));
+                QueueGlassTint.Background = FreezeBrush(Color.FromArgb(248, 255, 255, 255));
                 PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(232, 255, 255, 255));
                 TopPlayerBarBorder.BorderBrush = FreezeBrush(Color.FromArgb(24, 0, 0, 0));
                 ApplyShellTextContrast(isLight: true, accent: Color.FromRgb(51, 94, 234), isPureNeutral: true);
@@ -4560,7 +5808,7 @@ public partial class MainWindow : Window
                 ShellAmbientMid.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromRgb(255, 255, 255), dur));
                 ShellAmbientEnd.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromRgb(250, 250, 250), dur));
                 SidebarGlassTint.Background = FreezeBrush(Color.FromArgb(228, 255, 255, 255));
-                QueuePanel.Background = FreezeBrush(Color.FromArgb(248, 255, 255, 255));
+                QueueGlassTint.Background = FreezeBrush(Color.FromArgb(248, 255, 255, 255));
                 PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(232, 255, 255, 255));
                 TopPlayerBarBorder.BorderBrush = FreezeBrush(Color.FromArgb(24, 0, 0, 0));
                 ApplyShellTextContrast(isLight: true, accent: Color.FromRgb(250, 45, 72), isPureNeutral: true);
@@ -4572,7 +5820,7 @@ public partial class MainWindow : Window
                 ShellAmbientMid.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromRgb(249, 247, 244), dur));
                 ShellAmbientEnd.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromRgb(246, 244, 240), dur));
                 SidebarGlassTint.Background = FreezeBrush(Color.FromArgb(228, 250, 249, 246));
-                QueuePanel.Background = FreezeBrush(Color.FromArgb(248, 250, 249, 246));
+                QueueGlassTint.Background = FreezeBrush(Color.FromArgb(248, 250, 249, 246));
                 PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(234, 252, 251, 248));
                 TopPlayerBarBorder.BorderBrush = FreezeBrush(Color.FromArgb(24, 28, 24, 20));
                 ApplyShellTextContrast(isLight: true, accent: Color.FromRgb(184, 107, 53), isPureNeutral: false);
@@ -4584,7 +5832,7 @@ public partial class MainWindow : Window
                 ShellAmbientMid.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromRgb(28, 28, 30), dur));
                 ShellAmbientEnd.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromRgb(28, 28, 30), dur));
                 SidebarGlassTint.Background = FreezeBrush(Color.FromArgb(216, 34, 34, 37));
-                QueuePanel.Background = FreezeBrush(Color.FromArgb(244, 30, 30, 33));
+                QueueGlassTint.Background = FreezeBrush(Color.FromArgb(244, 30, 30, 33));
                 PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(222, 36, 36, 39));
                 TopPlayerBarBorder.BorderBrush = FreezeBrush(Color.FromArgb(32, 255, 255, 255));
                 ApplyShellTextContrast(isLight: false, accent: Color.FromRgb(79, 117, 255), isPureNeutral: true);
@@ -4596,7 +5844,7 @@ public partial class MainWindow : Window
                 ShellAmbientMid.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromRgb(0, 0, 0), dur));
                 ShellAmbientEnd.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromRgb(0, 0, 0), dur));
                 SidebarGlassTint.Background = FreezeBrush(Color.FromArgb(218, 16, 16, 18));
-                QueuePanel.Background = FreezeBrush(Color.FromArgb(246, 14, 14, 16));
+                QueueGlassTint.Background = FreezeBrush(Color.FromArgb(246, 14, 14, 16));
                 PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(224, 18, 18, 20));
                 TopPlayerBarBorder.BorderBrush = FreezeBrush(Color.FromArgb(36, 255, 255, 255));
                 ApplyShellTextContrast(isLight: false, accent: Color.FromRgb(250, 45, 72), isPureNeutral: true);
@@ -4615,12 +5863,15 @@ public partial class MainWindow : Window
                 ShellAmbientMid.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(shellMid, dur));
                 ShellAmbientEnd.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(Color.FromRgb(14, 14, 16), dur));
                 SidebarGlassTint.Background = FreezeBrush(Color.FromArgb(182, 22, 22, 26));
-                QueuePanel.Background = FreezeBrush(Color.FromArgb(236, 20, 20, 24));
+                QueueGlassTint.Background = FreezeBrush(Color.FromArgb(236, 20, 20, 24));
                 PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(178, 24, 24, 28));
                 TopPlayerBarBorder.BorderBrush = FreezeBrush(Color.FromArgb(52, 255, 255, 255));
                 ApplyShellTextContrast(isLight: false, accent: Color.FromRgb(250, 45, 72), isPureNeutral: false);
                 break;
         }
+
+        ApplyGlassMaterialStyling();
+        _ = RefreshLiquidGlassSnapshotsAsync();
     }
 
     private void ApplyShellTextContrast(bool isLight, Color accent, bool isPureNeutral = true)
@@ -4662,7 +5913,7 @@ public partial class MainWindow : Window
             res["ThemeScrollTrackBrush"] = FreezeBrush(Color.FromArgb(14, 255, 255, 255));
             res["ThemeScrollThumbBrush"] = FreezeBrush(Color.FromArgb(72, 255, 255, 255));
             res["ThemeScrollThumbHoverBrush"] = FreezeBrush(Color.FromArgb(140, 255, 255, 255));
-            ShellDitherLayer.Opacity = isOled ? 0.0 : 0.018;
+            ShellDitherLayer.Opacity = 0.016;
         }
 
         var primary = (Brush)res["ThemeTextPrimary"];
@@ -4672,6 +5923,8 @@ public partial class MainWindow : Window
         Foreground = primary;
         UpdateThemeCardHighlights();
         UpdateFadePresetVisuals();
+        UpdateLyricsBgStyleVisuals();
+        UpdateGlassIntensityVisuals();
         UpdateFpsPresetVisuals();
     }
 
@@ -4679,7 +5932,20 @@ public partial class MainWindow : Window
 
     #region Transport, Sliders & Window Controls
 
-    private void PlayPauseBtn_Click(object sender, RoutedEventArgs e) => _player.TogglePlayPause();
+    private void PlayPauseBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ++_transportRevision;
+        if (_pendingResumeTrack != null)
+        {
+            var resumeTrack = _pendingResumeTrack;
+            double resumeSec = _pendingResumeSeconds;
+            _pendingResumeTrack = null;
+            _pendingResumeSeconds = 0;
+            _ = PlayTrackAsync(resumeTrack, resumeSec);
+            return;
+        }
+        _player.TogglePlayPause();
+    }
 
     private async void NextBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -4693,25 +5959,191 @@ public partial class MainWindow : Window
         if (prev != null) await PlayTrackAsync(prev);
     }
 
-    private void PlayModeBtn_Click(object sender, RoutedEventArgs e)
+    private void UpdatePlayModeVisual()
     {
-        var mode = _player.CyclePlayMode();
-        var (iconKey, tip) = mode switch
+        var (iconKey, tip) = _player.Mode switch
         {
             PlayMode.SingleLoop => ("IconRepeatOneGeometry", "单曲循环"),
             PlayMode.Shuffle => ("IconShuffleGeometry", "随机播放"),
+            PlayMode.Heartbeat => ("IconHeartbeatGeometry", "心动模式"),
             _ => ("IconRepeatGeometry", "顺序播放")
         };
         if (Application.Current.Resources[iconKey] is Geometry geom)
         {
             PlayModeIcon.Data = geom;
-            PlayModeIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "ThemeIconFill");
             BigPlayModeIcon.Data = geom;
-            BigPlayModeIcon.Fill = Brushes.White;
+            if (_player.Mode == PlayMode.Heartbeat)
+            {
+                PlayModeIcon.Fill = BrushNeteaseRed;
+                BigPlayModeIcon.Fill = BrushNeteaseRed;
+            }
+            else
+            {
+                PlayModeIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "ThemeIconFill");
+                BigPlayModeIcon.Fill = Brushes.White;
+            }
         }
         PlayModeBtn.ToolTip = tip;
         BigPlayModeBtn.ToolTip = tip;
+    }
+
+    private void PlayModeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var mode = _player.CyclePlayMode();
+        UpdatePlayModeVisual();
+        _settings.LastPlayMode = (int)mode;
+        AppSettingsService.Save(_settings);
+
+        if (mode == PlayMode.Heartbeat)
+        {
+            _ = ActivateHeartbeatModeAsync();
+            return;
+        }
+
+        _isHeartbeatQueueActive = false;
+        string tip = mode switch
+        {
+            PlayMode.SingleLoop => "单曲循环",
+            PlayMode.Shuffle => "随机播放",
+            _ => "顺序播放"
+        };
         ShowToast($"已切换：{tip}");
+    }
+
+    /// <summary>
+    /// 激活网易云官方「心动模式」：以当前歌曲（或红心首曲）与“我喜欢的音乐”歌单为种子，
+    /// 拉取官方智能推荐队列并无缝拼接在当前歌曲之后（不中断正在播放的音乐）。
+    /// </summary>
+    private async Task ActivateHeartbeatModeAsync()
+    {
+        if (!_api.CurrentUser.IsLoggedIn)
+        {
+            ShowToast("已切换：心动模式（登录网易云音乐即可同步官方心动推荐）");
+            return;
+        }
+
+        long likedPlaylistId = _createdPlaylists.FirstOrDefault()?.Id ?? 0;
+        if (likedPlaylistId <= 0)
+        {
+            ShowToast("已切换：心动模式（未找到“我喜欢的音乐”歌单）");
+            return;
+        }
+
+        var current = _player.CurrentTrack;
+        long seedSongId = (current != null && current.Source == MusicSource.Netease && current.Id > 0)
+            ? current.Id
+            : _likedSongIds.FirstOrDefault();
+
+        if (seedSongId <= 0)
+        {
+            ShowToast("已切换：心动模式（先播放一首网易云歌曲即可同步心动列表）");
+            return;
+        }
+
+        ShowToast("正在同步网易云心动模式…");
+        var tracks = await _api.GetHeartbeatListAsync(seedSongId, likedPlaylistId);
+        if (_player.Mode != PlayMode.Heartbeat)
+            return;
+
+        if (tracks.Count == 0)
+        {
+            ShowToast("已切换：心动模式（暂未获取到更多心动推荐）");
+            return;
+        }
+
+        foreach (var t in tracks)
+            t.IsLiked = _likedSongIds.Contains(t.Id);
+
+        if (current != null)
+        {
+            // 保留当前正在播放的曲目在首位不断流，将心动推荐队列无缝排在其后
+            var merged = new List<TrackItem>(tracks.Count + 1) { current };
+            foreach (var t in tracks)
+            {
+                if (TrackKey.From(t) != TrackKey.From(current))
+                    merged.Add(t);
+            }
+            SetPlaybackQueue(merged, current);
+            _isHeartbeatQueueActive = true;
+            _heartbeatPlaylistId = likedPlaylistId;
+            _heartbeatLastSeedSongId = seedSongId;
+            _queueSourceName = "心动模式 · 网易云智能推荐";
+            if (_isQueueOpen) RefreshQueueList();
+            SaveLastQueueIfChanged(current, force: true);
+            ShowToast($"心动模式 · 已同步 {merged.Count} 首心动推荐");
+        }
+        else
+        {
+            SetPlaybackQueue(tracks, tracks[0]);
+            _isHeartbeatQueueActive = true;
+            _heartbeatPlaylistId = likedPlaylistId;
+            _heartbeatLastSeedSongId = seedSongId;
+            _queueSourceName = "心动模式 · 网易云智能推荐";
+            if (_isQueueOpen) RefreshQueueList();
+            await PlayTrackAsync(tracks[0]);
+            ShowToast($"心动模式 · 已同步 {tracks.Count} 首心动推荐");
+        }
+    }
+
+    /// <summary>
+    /// 心动模式自动续杯：切歌时若剩余待播 < 15 首且未在请求中，后台以当前曲目（或随机红心曲）为种子、
+    /// 上次种子为 sid 再次拉取官方心动列表，按 SongId 去重后无缝追加到队尾，突破单次上限。
+    /// </summary>
+    private async Task FetchMoreHeartbeatTracksIfNeededAsync(TrackItem? currentTrack)
+    {
+        if (!_isHeartbeatQueueActive || _player.Mode != PlayMode.Heartbeat || _isFetchingHeartbeatBatch)
+            return;
+        if (_heartbeatPlaylistId <= 0 || !_api.CurrentUser.IsLoggedIn)
+            return;
+        if (_player.RemainingCount >= 15)
+            return;
+
+        _isFetchingHeartbeatBatch = true;
+        try
+        {
+            long seedSongId = (currentTrack != null && currentTrack.Source == MusicSource.Netease && currentTrack.Id > 0)
+                ? currentTrack.Id
+                : 0;
+            if (seedSongId <= 0 && _likedSongIds.Count > 0)
+                seedSongId = _likedSongIds.ElementAt(Random.Shared.Next(_likedSongIds.Count));
+            if (seedSongId <= 0)
+                return;
+
+            long sid = _heartbeatLastSeedSongId > 0 ? _heartbeatLastSeedSongId : seedSongId;
+            var batch = await _api.GetHeartbeatListAsync(seedSongId, _heartbeatPlaylistId, startSongId: sid);
+            if (!_isHeartbeatQueueActive || _player.Mode != PlayMode.Heartbeat || batch.Count == 0)
+                return;
+
+            var existingIds = _player.Queue.Select(TrackKey.From).ToHashSet();
+            var fresh = new List<TrackItem>(batch.Count);
+            foreach (var t in batch)
+            {
+                if (t.Id > 0 && existingIds.Add(TrackKey.From(t)))
+                {
+                    t.IsLiked = _likedSongIds.Contains(t.Id);
+                    fresh.Add(t);
+                }
+            }
+
+            if (fresh.Count > 0)
+            {
+                _heartbeatLastSeedSongId = seedSongId;
+                _player.AppendToQueue(fresh);
+                if (_isQueueOpen)
+                    RefreshQueueList();
+                if (_player.CurrentTrack is TrackItem cur)
+                    SaveLastQueueIfChanged(cur, force: true);
+                DiagnosticLogger.Info("Heartbeat", $"Auto-refilled {fresh.Count} tracks (queue={_player.Queue.Count}, remaining={_player.RemainingCount})");
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLogger.Warn("Heartbeat", $"Auto-refill failed: {ex.Message}");
+        }
+        finally
+        {
+            _isFetchingHeartbeatBatch = false;
+        }
     }
 
     private MusicSource _qualityPopupSource = MusicSource.Netease;
@@ -4721,7 +6153,7 @@ public partial class MainWindow : Window
         var q = source == MusicSource.QQ ? _settings.QQQuality : _settings.Quality;
         if (source == MusicSource.QQ && q == AudioQuality.Higher)
             return AudioQuality.ExHigh;
-        return q;
+        return Enum.IsDefined(q) ? q : AudioQuality.ExHigh;
     }
 
     private void UpdateQualityBadgeTexts()
@@ -4729,15 +6161,17 @@ public partial class MainWindow : Window
         var curTrack = _player.CurrentTrack;
         var badgeSource = curTrack?.Source ?? _activeSource;
         var targetQuality = GetPreferredQuality(badgeSource);
-        var displayQuality = (curTrack != null && _actualQualityTrackId == TrackKey.From(curTrack) && _actualTrackQuality is { } actual)
+        var displayQuality = (curTrack != null && _actualQualityTrackId == curTrack.Id && _actualQualitySource == curTrack.Source && _actualTrackQuality is { } actual)
             ? actual
             : targetQuality;
 
-        BigQualityBadge.Content = curTrack?.CloudOwnerId > 0 ? "云盘原文件" : displayQuality.ToBadgeText(badgeSource);
-        BigQualityBadge.ToolTip = curTrack?.CloudOwnerId > 0 ? "播放上传的原始音频文件"
-            : displayQuality < targetQuality
+        bool known = curTrack != null && _actualQualityTrackId == curTrack.Id && _actualQualitySource == curTrack.Source && _actualTrackQuality.HasValue;
+        bool cloud = curTrack?.CloudOwnerId > 0;
+        BigQualityBadge.Content = cloud ? "云盘原文件" : curTrack != null && !known ? "音质待确认" : displayQuality.ToBadgeText(badgeSource);
+        BigQualityBadge.ToolTip = cloud ? "播放上传的原始音频文件" : displayQuality < targetQuality
             ? $"目标音质：{targetQuality.ToBadgeText(badgeSource)} · 当前账号/曲目实际播放：{displayQuality.ToBadgeText(badgeSource)}（点击切换）"
-            : $"当前播放音质：{displayQuality.ToBadgeText(badgeSource)}（点击切换）";
+            : $"目标音质：{targetQuality.ToBadgeText(badgeSource)} · 实际：{(known ? displayQuality.ToBadgeText(badgeSource) : "待音源确认")}（点击切换）";
+        RefreshQualitySettings();
     }
 
     private void QualityBtn_Click(object sender, RoutedEventArgs e)
@@ -4761,21 +6195,6 @@ public partial class MainWindow : Window
         QualityPopup.IsOpen = !QualityPopup.IsOpen;
     }
 
-    private void RevertPreferredQuality(MusicSource source, AudioQuality prev)
-    {
-        if (source == MusicSource.QQ)
-            _settings.QQQuality = prev;
-        else
-            _settings.Quality = prev;
-
-        if (_activeSource == source)
-            _player.Quality = prev;
-
-        AppSettingsService.Save(_settings);
-        UpdateQualityBadgeTexts();
-        UpdateQualityPopupForSource(source);
-    }
-
     private static string GetRequiredMembershipName(MusicSource source, AudioQuality q)
     {
         if (source == MusicSource.QQ)
@@ -4788,53 +6207,6 @@ public partial class MainWindow : Window
         return q is AudioQuality.Master or AudioQuality.Spatial
             ? "网易云 SVIP"
             : "网易云黑胶 VIP";
-    }
-
-    private void QualityOption_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement fe && fe.Tag is string tag && Enum.TryParse<AudioQuality>(tag, out var q))
-        {
-            var src = _qualityPopupSource;
-            var prev = GetPreferredQuality(src);
-            bool changed = prev != q;
-            string label = q.ToBadgeText(src);
-            string prevLabel = prev.ToBadgeText(src);
-
-            // 未开通对应会员时，直接给出提示并保持原本音质
-            if (!HasMembershipForQuality(src, q))
-            {
-                QualityPopup.IsOpen = false;
-                string needVip = GetRequiredMembershipName(src, q);
-                ShowToast($"需要开通{needVip}才能使用「{label}」，已保持原本音质：{prevLabel}");
-                return;
-            }
-
-            if (src == MusicSource.QQ)
-                _settings.QQQuality = q;
-            else
-                _settings.Quality = q;
-
-            if (_activeSource == src)
-                _player.Quality = q;
-
-            AppSettingsService.Save(_settings);
-            UpdateQualityBadgeTexts();
-            UpdateQualityPopupForSource(src);
-            QualityPopup.IsOpen = false;
-
-            if (_player.CurrentTrack is TrackItem cur && cur.Source == src)
-            {
-                if (changed)
-                    _ = ApplyQualityToCurrentTrackAsync(q, src, prev);
-                else
-                    ShowToast($"当前已是：{label}");
-            }
-            else
-            {
-                string srcName = src == MusicSource.QQ ? "QQ 音乐" : "网易云音乐";
-                ShowToast($"已将 {srcName} 音质设为：{label}");
-            }
-        }
     }
 
     /// <summary>
@@ -4856,50 +6228,6 @@ public partial class MainWindow : Window
         {
             if (q <= AudioQuality.Higher) return true;
             return _api.CurrentUser is { IsLoggedIn: true, VipType: > 0 };
-        }
-    }
-
-    private async Task ApplyQualityToCurrentTrackAsync(AudioQuality q, MusicSource source, AudioQuality previousQuality)
-    {
-        string label = q.ToBadgeText(source);
-        string prevLabel = previousQuality.ToBadgeText(source);
-        if (_player.CurrentTrack is not TrackItem track || track.Source != source) return;
-        if (track.CloudOwnerId > 0)
-        {
-            ShowToast("云盘歌曲播放上传的原始音频，音质设置对下一首普通歌曲生效");
-            return;
-        }
-        var request = ++_qualityRequest;
-        var epoch = _playbackEpoch;
-        var key = TrackKey.From(track);
-        var cts = _playTrackCts;
-        var ct = cts?.Token ?? CancellationToken.None;
-        bool IsCurrent() => !ct.IsCancellationRequested && epoch == _playbackEpoch && request == _qualityRequest
-            && _player.CurrentTrack is { } now && TrackKey.From(now) == key;
-        try
-        {
-            var (url, actualQuality, sourceError) = await ResolvePlayUrlAsync(track, q, ct);
-            if (!IsCurrent()) return;
-            if (string.IsNullOrEmpty(url) || actualQuality is { } aq && aq < q)
-            {
-                RevertPreferredQuality(source, previousQuality);
-                ShowToast(sourceError ?? $"当前账号权益或曲目不支持「{label}」，已恢复原本音质：{prevLabel}");
-                return;
-            }
-            _actualQualityTrackId = key;
-            _actualTrackQuality = actualQuality ?? q;
-            UpdateQualityBadgeTexts();
-            _player.InvalidatePreload();
-            _prefetchedUrl = null;
-            _player.SwitchQualityKeepingPosition(track, url, _player.Position, _player.IsPlaying);
-            ShowToast($"已切换为：{label}（已应用到当前歌曲）");
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            if (!IsCurrent()) return;
-            RevertPreferredQuality(source, previousQuality);
-            ShowToast($"切换音质失败（{ex.Message}），已恢复原本音质：{prevLabel}");
         }
     }
 
@@ -5046,17 +6374,64 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+    private int _miniChorusHoverState; // 0=rest, 1=onTrack, 2=nearMarker
+    private int _bigChorusHoverState;
+
+    private void SetChorusMarkerHoverState(bool isBig, int state)
+    {
+        if (isBig)
+        {
+            if (_bigChorusHoverState == state || BigChorusMarker == null || BigChorusScale == null) return;
+            _bigChorusHoverState = state;
+            AnimateChorusMarker(BigChorusMarker, BigChorusScale, state);
+        }
+        else
+        {
+            if (_miniChorusHoverState == state || MiniChorusMarker == null || MiniChorusScale == null) return;
+            _miniChorusHoverState = state;
+            AnimateChorusMarker(MiniChorusMarker, MiniChorusScale, state);
+        }
+    }
+
+    private static void AnimateChorusMarker(Border marker, ScaleTransform scale, int state)
+    {
+        double targetOpacity = state switch { 2 => 1.0, 1 => 0.56, _ => 0.34 };
+        double targetScale = state switch { 2 => 1.28, 1 => 0.80, _ => 0.58 };
+        var dur = TimeSpan.FromMilliseconds(140);
+        marker.BeginAnimation(OpacityProperty, new DoubleAnimation(targetOpacity, dur) { EasingFunction = SharedEaseOutCubic });
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(targetScale, dur) { EasingFunction = SharedEaseOutCubic });
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(targetScale, dur) { EasingFunction = SharedEaseOutCubic });
+    }
+
     private void ProgressTrack_MouseMove(object sender, MouseEventArgs e)
     {
-        if (!_isDraggingSlider || sender is not FrameworkElement track || e.LeftButton != MouseButtonState.Pressed)
+        if (sender is not FrameworkElement track)
             return;
 
         double x = e.GetPosition(track).X;
+
+        if (_currentChorusRatio >= 0 && track.ActualWidth > 0)
+        {
+            bool isBig = ReferenceEquals(track, BigProgressTrack);
+            double markerCenterX = track.ActualWidth * _currentChorusRatio;
+            double dist = Math.Abs(x - markerCenterX);
+            SetChorusMarkerHoverState(isBig, dist <= 28.0 ? 2 : 1);
+        }
+
+        if (!_isDraggingSlider || e.LeftButton != MouseButtonState.Pressed)
+            return;
+
         if (Math.Abs(x - _pressStartX) > 2)
             _hasDraggedTrack = true;
 
         double ratio = Math.Clamp(x / Math.Max(1, track.ActualWidth), 0.0, 1.0);
         ApplyProgressRatio(ratio, seekNow: false);
+    }
+
+    private void ProgressTrack_MouseLeave(object sender, MouseEventArgs e)
+    {
+        if (sender is FrameworkElement track)
+            SetChorusMarkerHoverState(ReferenceEquals(track, BigProgressTrack), 0);
     }
 
     private void ProgressTrack_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -5085,6 +6460,23 @@ public partial class MainWindow : Window
         _currentProgressRatio = Math.Clamp(ratio, 0.0, 1.0);
         UpdateProgressBarVisuals(_currentProgressRatio);
 
+        if (_pendingResumeTrack != null && _pendingResumeTrack.DurationMs > 0)
+        {
+            double targetSec = (_pendingResumeTrack.DurationMs / 1000.0) * _currentProgressRatio;
+            var formatted = FormatTime(TimeSpan.FromSeconds(targetSec));
+            CurrentTimeText.Text = formatted;
+            BigCurrentTimeText.Text = formatted;
+            if (seekNow)
+            {
+                var resumeTrack = _pendingResumeTrack;
+                _pendingResumeTrack = null;
+                _pendingResumeSeconds = 0;
+                _manualScrollUntil = DateTime.MinValue;
+                _ = PlayTrackAsync(resumeTrack, targetSec);
+            }
+            return;
+        }
+
         if (_player.Duration.TotalSeconds > 0)
         {
             var target = TimeSpan.FromSeconds(_player.Duration.TotalSeconds * _currentProgressRatio);
@@ -5094,53 +6486,201 @@ public partial class MainWindow : Window
             if (seekNow)
             {
                 _manualScrollUntil = DateTime.MinValue;
-                _player.Seek(target);
+                SeekCurrentTrack(target);
+                _smtc?.UpdateTimeline(target, _player.Duration);
             }
         }
     }
 
+    private void SeekCurrentTrack(TimeSpan position)
+    {
+        bool reconnecting = _reconnectCts != null;
+        if (reconnecting)
+        {
+            ++_transportRevision;
+            _reconnectCts?.Cancel();
+        }
+        _player.Seek(position);
+        if (reconnecting && _player.PlayWhenReady && _player.CurrentTrack is TrackItem track)
+            _ = ReconnectCurrentTrackAsync(track, _player.GetResumePosition(track) ?? position);
+    }
+
     private bool _syncingVolume;
+    private bool _isHoveringMiniVolume;
+    private bool _isHoveringBigVolume;
+    private DispatcherTimer? _volumeSaveTimer;
+    private DispatcherTimer? _volumeBadgeHideTimer;
+
+    private void UpdateVolumeBadgeContentAndPosition()
+    {
+        double ratio = _player.IsMuted ? 0.0 : Math.Clamp(_player.Volume, 0.0, 1.0);
+        int pct = (int)Math.Round(ratio * 100.0);
+        string text = pct.ToString();
+
+        if (MiniVolumeBadge != null)
+        {
+            MiniVolumeBadge.Text = text;
+            double w = VolumeSlider != null && VolumeSlider.ActualWidth > 0 ? VolumeSlider.ActualWidth : 68.0;
+            const double thumbR = 5.5;
+            double thumbCenter = thumbR + ratio * Math.Max(0, w - thumbR * 2);
+            if (MiniVolumeBadgeTranslate != null)
+                MiniVolumeBadgeTranslate.X = thumbCenter - (MiniVolumeBadge.Width * 0.5);
+        }
+
+        if (BigVolumeBadge != null)
+        {
+            BigVolumeBadge.Text = text;
+            double w = BigVolumeSlider != null && BigVolumeSlider.ActualWidth > 0 ? BigVolumeSlider.ActualWidth : 300.0;
+            const double thumbR = 6.0;
+            double thumbCenter = thumbR + ratio * Math.Max(0, w - thumbR * 2);
+            if (BigVolumeBadgeTranslate != null)
+                BigVolumeBadgeTranslate.X = thumbCenter - (BigVolumeBadge.Width * 0.5);
+        }
+    }
+
+    private void VolumeArea_MouseEnter(object sender, MouseEventArgs e)
+    {
+        bool isBig = ReferenceEquals(sender, BigVolumeArea);
+        if (isBig) _isHoveringBigVolume = true;
+        else _isHoveringMiniVolume = true;
+
+        _volumeBadgeHideTimer?.Stop();
+        UpdateVolumeBadgeContentAndPosition();
+
+        var fadeIn = new DoubleAnimation(0.92, TimeSpan.FromMilliseconds(110)) { EasingFunction = SharedEaseOutCubic };
+        if (isBig) BigVolumeBadge?.BeginAnimation(OpacityProperty, fadeIn);
+        else MiniVolumeBadge?.BeginAnimation(OpacityProperty, fadeIn);
+    }
+
+    private void VolumeArea_MouseLeave(object sender, MouseEventArgs e)
+    {
+        bool isBig = ReferenceEquals(sender, BigVolumeArea);
+        if (isBig) _isHoveringBigVolume = false;
+        else _isHoveringMiniVolume = false;
+
+        var fadeOut = new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = SharedEaseOutCubic };
+        if (isBig) BigVolumeBadge?.BeginAnimation(OpacityProperty, fadeOut);
+        else MiniVolumeBadge?.BeginAnimation(OpacityProperty, fadeOut);
+    }
+
+    private void ShowTransientVolumeBadge()
+    {
+        if (_initializingSettings) return;
+        UpdateVolumeBadgeContentAndPosition();
+
+        var fadeIn = new DoubleAnimation(0.92, TimeSpan.FromMilliseconds(90)) { EasingFunction = SharedEaseOutCubic };
+        if (_isHoveringMiniVolume || !_isLyricsViewOpen)
+            MiniVolumeBadge?.BeginAnimation(OpacityProperty, fadeIn);
+        if (_isLyricsViewOpen)
+            BigVolumeBadge?.BeginAnimation(OpacityProperty, fadeIn);
+
+        if (_isHoveringMiniVolume || _isHoveringBigVolume)
+        {
+            _volumeBadgeHideTimer?.Stop();
+            return;
+        }
+
+        if (_volumeBadgeHideTimer == null)
+        {
+            _volumeBadgeHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
+            _volumeBadgeHideTimer.Tick += (_, _) =>
+            {
+                _volumeBadgeHideTimer.Stop();
+                var fadeOut = new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = SharedEaseOutCubic };
+                if (!_isHoveringMiniVolume)
+                    MiniVolumeBadge?.BeginAnimation(OpacityProperty, fadeOut);
+                if (!_isHoveringBigVolume)
+                    BigVolumeBadge?.BeginAnimation(OpacityProperty, fadeOut);
+            };
+        }
+        _volumeBadgeHideTimer.Stop();
+        _volumeBadgeHideTimer.Start();
+    }
+
+    private void ScheduleSaveVolume()
+    {
+        if (_initializingSettings) return;
+        _settings.Volume = Math.Clamp(_player.Volume, 0.0, 1.0);
+        _settings.IsMuted = _player.IsMuted;
+        if (_volumeSaveTimer == null)
+        {
+            _volumeSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            _volumeSaveTimer.Tick += (_, _) =>
+            {
+                _volumeSaveTimer.Stop();
+                AppSettingsService.Save(_settings);
+            };
+        }
+        _volumeSaveTimer.Stop();
+        _volumeSaveTimer.Start();
+    }
 
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_syncingVolume) return;
         _syncingVolume = true;
+        if (_player.IsMuted && e.NewValue > 0.005)
+            _player.IsMuted = false;
         _player.Volume = e.NewValue;
         if (BigVolumeSlider != null) BigVolumeSlider.Value = e.NewValue;
         UpdateMuteGlyph();
         _syncingVolume = false;
+        ShowTransientVolumeBadge();
+        ScheduleSaveVolume();
     }
 
     private void BigVolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_syncingVolume) return;
         _syncingVolume = true;
+        if (_player.IsMuted && e.NewValue > 0.005)
+            _player.IsMuted = false;
         _player.Volume = e.NewValue;
         if (VolumeSlider != null) VolumeSlider.Value = e.NewValue;
         UpdateMuteGlyph();
         _syncingVolume = false;
+        ShowTransientVolumeBadge();
+        ScheduleSaveVolume();
     }
 
     private void VolumeArea_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        double step = e.Delta > 0 ? 0.05 : -0.05;
-        if (_player.IsMuted && step > 0)
+        int delta = e.Delta > 0 ? 2 : -2;
+        if (_player.IsMuted && delta > 0)
             _player.IsMuted = false;
 
-        double next = Math.Clamp(VolumeSlider.Value + step, 0.0, 1.0);
+        int curPct = (int)Math.Round(Math.Clamp(VolumeSlider.Value, 0.0, 1.0) * 100.0);
+        int nextPct = Math.Clamp(curPct + delta, 0, 100);
+        double next = nextPct / 100.0;
+
         _syncingVolume = true;
         VolumeSlider.Value = next;
         if (BigVolumeSlider != null) BigVolumeSlider.Value = next;
         _player.Volume = next;
         UpdateMuteGlyph();
         _syncingVolume = false;
+        ShowTransientVolumeBadge();
+        ScheduleSaveVolume();
         e.Handled = true;
     }
 
     private void MuteBtn_Click(object sender, RoutedEventArgs e)
     {
         _player.IsMuted = !_player.IsMuted;
+        double visualVol = _player.IsMuted ? 0.0 : Math.Clamp(_player.Volume, 0.0, 1.0);
+        _syncingVolume = true;
+        VolumeSlider.Value = visualVol;
+        if (BigVolumeSlider != null) BigVolumeSlider.Value = visualVol;
+        _syncingVolume = false;
+
         UpdateMuteGlyph();
+        ShowTransientVolumeBadge();
+
+        // 点静音立即落盘（不等 600ms 防抖）
+        _volumeSaveTimer?.Stop();
+        _settings.Volume = Math.Clamp(_player.Volume, 0.0, 1.0);
+        _settings.IsMuted = _player.IsMuted;
+        AppSettingsService.Save(_settings);
     }
 
     private void UpdateMuteGlyph()
@@ -5164,61 +6704,192 @@ public partial class MainWindow : Window
         WindowState = WindowState.Minimized;
     }
 
+    private bool _isPseudoMaximized;
+    private Rect _pseudoRestoreBounds = new(120, 80, 1160, 740);
+
     private void Maximize_Click(object sender, RoutedEventArgs e)
     {
         CollapseSidebarBeforeWindowAction();
-        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        SetPseudoMaximized(!_isPseudoMaximized);
+    }
+
+    /// <summary>
+    /// 使用无边框工作区铺满（保持 WindowState.Normal + GlassFrameThickness=0）替代系统 WindowState.Maximized：
+    /// 彻底绕开 Windows 11 + 高刷/VRR/双屏下 WPF WindowChrome 最大化触发的 DWM D3D9 掉帧 Bug，
+    /// 让全屏与窗口模式保持 100% 相同的原生满帧流畅度！
+    /// </summary>
+    private void SetPseudoMaximized(bool maximize)
+    {
+        if (_isPseudoMaximized == maximize)
+            return;
+
+        var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+        if (maximize)
+        {
+            if (WindowState == WindowState.Normal && Width > 200 && Height > 200)
+                _pseudoRestoreBounds = new Rect(Left, Top, Width, Height);
+
+            _isPseudoMaximized = true;
+            if (WindowState == WindowState.Maximized)
+                WindowState = WindowState.Normal;
+
+            if (chrome != null)
+            {
+                chrome.GlassFrameThickness = new Thickness(0);
+                chrome.CornerRadius = new CornerRadius(0);
+            }
+
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            var dpi = VisualTreeHelper.GetDpi(this);
+            if (AppSettingsService.TryGetMonitorWorkAreaPixels(hwnd, out int pxL, out int pxT, out int pxW, out int pxH))
+            {
+                Left = pxL / dpi.DpiScaleX;
+                Top = pxT / dpi.DpiScaleY;
+                Width = pxW / dpi.DpiScaleX;
+                Height = pxH / dpi.DpiScaleY;
+            }
+            else
+            {
+                var wa = SystemParameters.WorkArea;
+                Left = wa.Left;
+                Top = wa.Top;
+                Width = wa.Width;
+                Height = wa.Height;
+            }
+        }
+        else
+        {
+            _isPseudoMaximized = false;
+            if (chrome != null)
+            {
+                chrome.GlassFrameThickness = new Thickness(1);
+                chrome.CornerRadius = new CornerRadius(12);
+                chrome.ResizeBorderThickness = new Thickness(6);
+            }
+
+            Left = _pseudoRestoreBounds.Left;
+            Top = _pseudoRestoreBounds.Top;
+            Width = _pseudoRestoreBounds.Width;
+            Height = _pseudoRestoreBounds.Height;
+        }
+
+        UpdateMaximizeIcons();
+        MainShellGrid.Margin = new Thickness(0);
+        UpdateGlassBackdropRects();
+    }
+
+    private void UpdateMaximizeIcons()
+    {
+        bool isMax = _isPseudoMaximized || WindowState == WindowState.Maximized;
+        var maxGeom = Geometry.Parse(isMax
+            ? "M 2,4.2 L 7.8,4.2 L 7.8,10 L 2,10 Z M 4.2,4.2 L 4.2,2 L 10,2 L 10,7.8 L 7.8,7.8"
+            : "M 2,2.8 A 1,1 0 0 1 3,1.8 L 9,1.8 A 1,1 0 0 1 10,2.8 L 10,9.2 A 1,1 0 0 1 9,10.2 L 3,10.2 A 1,1 0 0 1 2,9.2 Z");
+        maxGeom.Freeze();
+        if (MaxBtnIcon != null) MaxBtnIcon.Data = maxGeom;
+        if (LyricsMaxBtnIcon != null) LyricsMaxBtnIcon.Data = maxGeom;
     }
 
     private void Close_Click(object sender, RoutedEventArgs e)
     {
         CollapseSidebarBeforeWindowAction();
-        Close();
-    }
-
-    private Forms.NotifyIcon CreateTrayIcon()
-    {
-        using var stream = Application.GetResourceStream(new Uri("Assets/app.ico", UriKind.Relative)).Stream;
-        var menu = new Forms.ContextMenuStrip { ShowImageMargin = false };
-        menu.Items.Add("打开主窗口", null, (_, _) => RestoreMainWindow());
-        menu.Items.Add("退出 PureTune", null, (_, _) => Application.Current.Shutdown());
-        var tray = new Forms.NotifyIcon
-        {
-            Icon = new System.Drawing.Icon(stream, Forms.SystemInformation.SmallIconSize),
-            Text = "PureTune",
-            ContextMenuStrip = menu
-        };
-        tray.MouseClick += (_, e) =>
-        {
-            if (e.Button == Forms.MouseButtons.Left) RestoreMainWindow();
-        };
-        return tray;
+        Close(); // Window_Closing applies the same preference to the title button and Alt+F4.
     }
 
     private void HideToTray()
     {
-        if (!IsVisible) return;
-        _trayIcon ??= CreateTrayIcon();
-        _trayIcon.Visible = true;
-        WindowState = WindowState.Minimized;
+        if (_isReallyExiting || !IsVisible) return;
+        SaveLastPlaybackState(saveToDisk: true);
+        _isHiddenToTray = true;
+        _trayIcon?.Show();
         Hide();
+        UpdateLowPowerBackgroundState();
     }
 
-    private void RestoreMainWindow()
+    private void RestoreFromTray()
     {
+        if (_isReallyExiting) return;
+        _isHiddenToTray = false;
         if (!IsVisible) Show();
-        if (WindowState == WindowState.Minimized) WindowState = _lastNonMinimizedState;
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
         Activate();
-        if (_trayIcon != null) _trayIcon.Visible = false;
+        Topmost = true;
+        Topmost = false;
+        Focus();
+        UpdateLowPowerBackgroundState();
+    }
+
+    private void ExitFromTray()
+    {
+        _isReallyExiting = true;
+        Close();
     }
 
     private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (_showInstanceMsg != 0 && (uint)msg == _showInstanceMsg)
+        {
+            Dispatcher.BeginInvoke(RestoreFromTray);
+            handled = true;
+            return IntPtr.Zero;
+        }
+        if (_trayIcon?.ProcessMessage(msg, lParam) == true)
+        {
+            handled = true;
+            return IntPtr.Zero;
+        }
+        if (_globalHotkeys?.ProcessMessage(msg, wParam) == true)
+        {
+            handled = true;
+            return IntPtr.Zero;
+        }
+
+        const int WM_SETCURSOR = 0x0020;
+        const int WM_SYSCOMMAND = 0x0112;
+        const int SC_MAXIMIZE = 0xF030;
+        const int SC_RESTORE = 0xF120;
         const int WM_ENTERSIZEMOVE = 0x0231;
         const int WM_EXITSIZEMOVE = 0x0232;
 
+        if (msg == WM_SETCURSOR && _isImmersiveCursorHidden && _isLyricsViewOpen)
+        {
+            // 与 PotPlayer / VLC 看视频同款 Win32 底层隐藏指针，覆盖标题栏与所有子控件，静止不闪烁
+            SetCursor(IntPtr.Zero);
+            handled = true;
+            return new IntPtr(1);
+        }
+
+        if (msg == WM_SYSCOMMAND)
+        {
+            long cmd = wParam.ToInt64() & 0xFFF0;
+            if (cmd == SC_MAXIMIZE)
+            {
+                Dispatcher.BeginInvoke(() => SetPseudoMaximized(!_isPseudoMaximized));
+                handled = true;
+                return IntPtr.Zero;
+            }
+            if (cmd == SC_RESTORE && _isPseudoMaximized && WindowState != WindowState.Minimized)
+            {
+                Dispatcher.BeginInvoke(() => SetPseudoMaximized(false));
+                handled = true;
+                return IntPtr.Zero;
+            }
+        }
+
         if (msg == WM_ENTERSIZEMOVE)
         {
+            // 若在铺满状态下开始手动拖边缘/拖标题栏，自动退出铺满标记以便随时自由调整大小
+            if (_isPseudoMaximized)
+            {
+                _isPseudoMaximized = false;
+                var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+                if (chrome != null)
+                {
+                    chrome.GlassFrameThickness = new Thickness(1);
+                    chrome.CornerRadius = new CornerRadius(12);
+                }
+                UpdateMaximizeIcons();
+            }
             // Pause GPU ambient animations while dragging/resizing so window drag stays buttery smooth
             StopSmoothScroll();
             PauseAmbientMotion();
@@ -5256,13 +6927,16 @@ public partial class MainWindow : Window
 
     private void Window_StateChanged(object? sender, EventArgs e)
     {
-        if (WindowState != WindowState.Minimized) _lastNonMinimizedState = WindowState;
-        MaxBtn.Content = WindowState == WindowState.Maximized ? "❐" : "□";
-        // Compensate WindowChrome invisible border when maximized so edges aren't clipped
-        MainShellGrid.Margin = WindowState == WindowState.Maximized
-            ? new Thickness(7)
-            : new Thickness(0);
+        // 拦截标题栏双击 / Aero 拖顶触发的系统 Maximized，自动转成无掉帧的 WorkArea 伪最大化
+        if (WindowState == WindowState.Maximized)
+        {
+            WindowState = WindowState.Normal;
+            SetPseudoMaximized(true);
+            return;
+        }
 
+        UpdateMaximizeIcons();
+        MainShellGrid.Margin = new Thickness(0);
         UpdateLowPowerBackgroundState();
     }
 
@@ -5362,7 +7036,7 @@ public partial class MainWindow : Window
 
     private void UpdateLowPowerBackgroundState()
     {
-        bool shouldSleep = WindowState == WindowState.Minimized || _isOccludedByFullscreenApp;
+        bool shouldSleep = WindowState == WindowState.Minimized || _isHiddenToTray || _isOccludedByFullscreenApp;
         if (shouldSleep == _isInLowPowerBackground)
             return;
 
@@ -5386,6 +7060,7 @@ public partial class MainWindow : Window
             ReleaseHiddenArtistVisuals();
             _imageCache.ClearLargePool();
             _lastSoftMeshBitmap = null;
+            ReleaseLiquidGlassSnapshots();
             BigCoverPrevImage.Source = null;
             BigCoverImage.Source = null;
             LyricsMeshPrevImage.Source = null;
@@ -5393,7 +7068,7 @@ public partial class MainWindow : Window
             LyricsMeshImage2.Source = null;
             if (!showDesktopLyrics)
                 ReleaseLyricsCache();
-            else if (WindowState == WindowState.Minimized)
+            else if (WindowState == WindowState.Minimized || _isHiddenToTray)
                 ShowDesktopLyricsWindow();
 
             _memoryTrimTimer.Interval = TimeSpan.FromSeconds(15);
@@ -5409,6 +7084,7 @@ public partial class MainWindow : Window
             _memoryTrimTimer.Stop();
             UpdateFullscreenProportions();
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateGlassBackdropRects);
+            _ = RefreshLiquidGlassSnapshotsAsync();
             ResumeAmbientMotion();
             if (_isLyricsViewOpen)
                 StartCoverRhythm();
@@ -5535,7 +7211,7 @@ public partial class MainWindow : Window
             _desktopLyricsWindow.ClickThroughRequested += () => SetDesktopLyricsClickThrough(true, showToast: false);
             _desktopLyricsWindow.RestoreMainRequested += () =>
             {
-                RestoreMainWindow();
+                RestoreFromTray();
                 _desktopLyricsWindow?.EnsureTopmostNoActivate();
             };
             _desktopLyricsWindow.HideRequested += () =>
@@ -5718,11 +7394,16 @@ public partial class MainWindow : Window
 
     private async void FavPlaylistsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (IsPlaylistBatchMode) return;
+        if (_syncingPlaylistSelection || IsPlaylistBatchMode) return;
         if (FavPlaylistsList.SelectedItem is PlaylistItem pl)
         {
-            UserPlaylistsList.SelectedItem = null;
-            FavAlbumsList.SelectedItem = null;
+            _syncingPlaylistSelection = true;
+            try
+            {
+                UserPlaylistsList.SelectedItem = null;
+                FavAlbumsList.SelectedItem = null;
+            }
+            finally { _syncingPlaylistSelection = false; }
             await OpenPlaylistAsync(pl);
         }
     }
@@ -5739,6 +7420,9 @@ public partial class MainWindow : Window
 
     private void FloatingGlass_SizeChanged(object sender, SizeChangedEventArgs e)
     {
+        if (_isSidebarAnimating)
+            return;
+        SyncSidebarClipRects();
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateGlassBackdropRects);
     }
 
@@ -5749,37 +7433,626 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateGlassBackdropRects);
     }
 
-    /// <summary>同步悬浮侧边栏与底部悬浮播放胶囊的实时毛玻璃采样坐标，让背后滚动的歌单精准透出色彩。</summary>
+    private LiquidGlassSnapshots? _currentGlassSnapshots;
+    private System.Windows.Media.Imaging.BitmapSource? _lastCoverSourceForGlass;
+    private LiquidGlassRefractionEffect? _pillRefractionEffect;
+    private int _glassRenderGeneration;
+
+    private bool IsCurrentThemeLight => _settings.ThemePreset is "Porcelain" or "RosePaper" or "WarmSand";
+    private string NormalizedGlassIntensity => _settings.GlassIntensity switch
+    {
+        "Off" => "Off",
+        "High" or "Strong" => "High",
+        _ => "Standard"
+    };
+
+    private System.Windows.Media.Effects.BlurEffect? _pillLiveBlurEffect;
+    private System.Windows.Media.Effects.BlurEffect? _sidebarLiveBlurEffect;
+    private System.Windows.Media.Effects.BlurEffect? _railLiveBlurEffect;
+
+    /// <summary>
+    /// 统一管理实时 VisualBrush + BlurEffect + 边缘折射 ShaderEffect 的挂载与彻底释放：
+    /// 仅在 High（强）档且非侧边栏动画期间启用；Standard / Off 档全部置空 Visual 与 Effect，零滚动 GPU 开销。
+    /// </summary>
+    private void SetLiveVisualBrushActive(bool active)
+    {
+        if (active && NormalizedGlassIntensity == "High" && !_isSidebarAnimating)
+        {
+            _pillLiveBlurEffect ??= new System.Windows.Media.Effects.BlurEffect { Radius = 7.5, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance };
+            _sidebarLiveBlurEffect ??= new System.Windows.Media.Effects.BlurEffect { Radius = 20.0, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance };
+            _railLiveBlurEffect ??= new System.Windows.Media.Effects.BlurEffect { Radius = 20.0, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance };
+            _pillRefractionEffect ??= new LiquidGlassRefractionEffect
+            {
+                CornerRadius = 28.0,
+                BevelWidth = 14.0,
+                RefractionStrength = 0.035,
+                ChromaticAberration = 0.008
+            };
+
+            if (PlayerPillLiveBrush != null) PlayerPillLiveBrush.Visual = MainViewportLayer;
+            if (PlayerPillLiveBackdrop != null)
+            {
+                PlayerPillLiveBackdrop.Effect = _pillLiveBlurEffect;
+                PlayerPillLiveBackdrop.Visibility = Visibility.Visible;
+            }
+            if (PlayerPillLiveRefractHost != null)
+            {
+                if (TopPlayerBarBorder != null && TopPlayerBarBorder.ActualWidth > 1 && TopPlayerBarBorder.ActualHeight > 1)
+                    _pillRefractionEffect.ControlSize = new Point(TopPlayerBarBorder.ActualWidth, TopPlayerBarBorder.ActualHeight);
+                PlayerPillLiveRefractHost.Effect = _pillRefractionEffect;
+            }
+
+            if (SidebarLiveBrush != null) SidebarLiveBrush.Visual = MainViewportLayer;
+            if (SidebarLiveBackdrop != null)
+            {
+                SidebarLiveBackdrop.Effect = _sidebarLiveBlurEffect;
+                SidebarLiveBackdrop.Visibility = Visibility.Visible;
+            }
+
+            if (CollapsedRailLiveBrush != null) CollapsedRailLiveBrush.Visual = MainViewportLayer;
+            if (CollapsedRailLiveBackdrop != null)
+            {
+                CollapsedRailLiveBackdrop.Effect = _railLiveBlurEffect;
+                CollapsedRailLiveBackdrop.Visibility = Visibility.Visible;
+            }
+        }
+        else
+        {
+            if (PlayerPillLiveBrush != null) PlayerPillLiveBrush.Visual = null;
+            if (PlayerPillLiveBackdrop != null)
+            {
+                PlayerPillLiveBackdrop.Effect = null;
+                PlayerPillLiveBackdrop.Visibility = Visibility.Collapsed;
+            }
+            if (PlayerPillLiveRefractHost != null) PlayerPillLiveRefractHost.Effect = null;
+
+            if (SidebarLiveBrush != null) SidebarLiveBrush.Visual = null;
+            if (SidebarLiveBackdrop != null)
+            {
+                SidebarLiveBackdrop.Effect = null;
+                SidebarLiveBackdrop.Visibility = Visibility.Collapsed;
+            }
+
+            if (CollapsedRailLiveBrush != null) CollapsedRailLiveBrush.Visual = null;
+            if (CollapsedRailLiveBackdrop != null)
+            {
+                CollapsedRailLiveBackdrop.Effect = null;
+                CollapsedRailLiveBackdrop.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 同步所有液态毛玻璃面板坐标：
+    /// 1) 侧边栏、窄栏、底栏、搜索框、待播清单与设置弹窗使用相对 RootGrid 的归一化 Viewbox 裁剪（零实时模糊）；
+    /// 2) 底部悬浮播放胶囊与侧边栏同步实时采样背后 MainViewportLayer 滚动内容。
+    /// </summary>
     private void UpdateGlassBackdropRects()
     {
         try
         {
-            if (MainViewportLayer.ActualWidth <= 0 || MainViewportLayer.ActualHeight <= 0)
+            double rootW = RootGrid?.ActualWidth ?? 0;
+            double rootH = RootGrid?.ActualHeight ?? 0;
+            if (rootW <= 1 || rootH <= 1)
                 return;
 
-            if (UnifiedSidebar.ActualWidth > 0 && UnifiedSidebar.ActualHeight > 0)
-            {
-                var p = UnifiedSidebar.TranslatePoint(new Point(0, 0), MainViewportLayer);
-                var vb = new Rect(p.X, p.Y, UnifiedSidebar.ActualWidth, UnifiedSidebar.ActualHeight);
-                if (SidebarGlassBrush.Viewbox != vb)
-                    SidebarGlassBrush.Viewbox = vb;
-                var clip = new Rect(0, 0, Math.Max(0, SidebarGlassClipHost.ActualWidth), Math.Max(0, SidebarGlassClipHost.ActualHeight));
-                if (SidebarGlassClip.Rect != clip)
-                    SidebarGlassClip.Rect = clip;
-            }
+            SyncPanelGlassViewbox(UnifiedSidebar, SidebarGlassClipHost, SidebarGlassClip, SidebarGlassPrevBrush, SidebarGlassCurrBrush, rootW, rootH);
+            SyncPanelGlassViewbox(CollapsedRailBorder, CollapsedRailGlassClipHost, CollapsedRailGlassClip, CollapsedRailGlassPrevBrush, CollapsedRailGlassCurrBrush, rootW, rootH);
+            SyncPanelGlassViewbox(TopPlayerBarBorder, PlayerPillGlassClipHost, PlayerPillGlassClip, PlayerPillAmbientPrevBrush, PlayerPillAmbientCurrBrush, rootW, rootH);
+            SyncPanelGlassViewbox(SearchBarBorder, SearchGlassClipHost, SearchGlassClip, SearchGlassPrevBrush, SearchGlassCurrBrush, rootW, rootH);
+            SyncPanelGlassViewbox(SettingsCardBorder, SettingsGlassClipHost, SettingsGlassClip, SettingsGlassPrevBrush, SettingsGlassCurrBrush, rootW, rootH);
+            SyncPanelGlassViewbox(QueuePanel, QueueGlassClipHost, QueueGlassClip, QueueGlassPrevBrush, QueueGlassCurrBrush, rootW, rootH);
 
-            if (TopPlayerBarBorder.ActualWidth > 0 && TopPlayerBarBorder.ActualHeight > 0)
+            // 侧边栏、折叠窄栏与底部播放栏：统一实时采样背后 MainViewportLayer（滑动卡片/歌单封面实时虚化透出）
+            SyncLiveViewportGlassBrush(UnifiedSidebar, SidebarLiveBackdrop, SidebarLiveBrush, pad: 24.0);
+            SyncLiveViewportGlassBrush(CollapsedRailBorder, CollapsedRailLiveBackdrop, CollapsedRailLiveBrush, pad: 24.0);
+            SyncLiveViewportGlassBrush(TopPlayerBarBorder, PlayerPillLiveBackdrop, PlayerPillLiveBrush, pad: 20.0);
+
+            if (_pillRefractionEffect != null && TopPlayerBarBorder != null && TopPlayerBarBorder.ActualWidth > 1 && TopPlayerBarBorder.ActualHeight > 1)
             {
-                var p = TopPlayerBarBorder.TranslatePoint(new Point(0, 0), MainViewportLayer);
-                var vb = new Rect(p.X, p.Y, TopPlayerBarBorder.ActualWidth, TopPlayerBarBorder.ActualHeight);
-                if (PlayerPillGlassBrush.Viewbox != vb)
-                    PlayerPillGlassBrush.Viewbox = vb;
-                var clip = new Rect(0, 0, Math.Max(0, PlayerPillGlassClipHost.ActualWidth), Math.Max(0, PlayerPillGlassClipHost.ActualHeight));
-                if (PlayerPillGlassClip.Rect != clip)
-                    PlayerPillGlassClip.Rect = clip;
+                var ctrlSize = new Point(TopPlayerBarBorder.ActualWidth, TopPlayerBarBorder.ActualHeight);
+                if (_pillRefractionEffect.ControlSize != ctrlSize)
+                    _pillRefractionEffect.ControlSize = ctrlSize;
             }
         }
         catch { }
+    }
+
+    private void SyncLiveViewportGlassBrush(FrameworkElement? panel, UIElement? liveBackdrop, VisualBrush? liveBrush, double pad = 24.0)
+    {
+        if (panel == null || !panel.IsVisible)
+            return;
+        double pw = panel.ActualWidth;
+        double ph = panel.ActualHeight;
+        if (double.IsNaN(pw) || double.IsInfinity(pw) || pw <= 1 ||
+            double.IsNaN(ph) || double.IsInfinity(ph) || ph <= 1)
+            return;
+        if (liveBackdrop == null || liveBackdrop.Visibility != Visibility.Visible || liveBrush == null)
+            return;
+        if (MainViewportLayer == null)
+            return;
+        double vw = MainViewportLayer.ActualWidth;
+        double vh = MainViewportLayer.ActualHeight;
+        if (double.IsNaN(vw) || double.IsInfinity(vw) || vw <= 1 ||
+            double.IsNaN(vh) || double.IsInfinity(vh) || vh <= 1)
+            return;
+
+        Point p = panel.TranslatePoint(new Point(0, 0), MainViewportLayer);
+        if (double.IsNaN(p.X) || double.IsInfinity(p.X) || double.IsNaN(p.Y) || double.IsInfinity(p.Y))
+            return;
+
+        var vb = new Rect(p.X - pad, p.Y - pad, pw + pad * 2, ph + pad * 2);
+        if (vb.Width <= 0 || vb.Height <= 0 || double.IsNaN(vb.Width) || double.IsNaN(vb.Height))
+            return;
+
+        if (liveBrush.Viewbox != vb)
+            liveBrush.Viewbox = vb;
+    }
+
+    private void SyncPanelGlassViewbox(
+        FrameworkElement? panel,
+        FrameworkElement? clipHost,
+        RectangleGeometry? clipRect,
+        ImageBrush? prevBrush,
+        ImageBrush? currBrush,
+        double rootW,
+        double rootH)
+    {
+        if (panel == null || !panel.IsVisible)
+            return;
+        double pw = panel.ActualWidth;
+        double ph = panel.ActualHeight;
+        if (double.IsNaN(pw) || double.IsInfinity(pw) || pw <= 1 ||
+            double.IsNaN(ph) || double.IsInfinity(ph) || ph <= 1 ||
+            double.IsNaN(rootW) || double.IsInfinity(rootW) || rootW <= 1 ||
+            double.IsNaN(rootH) || double.IsInfinity(rootH) || rootH <= 1)
+            return;
+
+        if (clipHost != null && clipRect != null &&
+            !double.IsNaN(clipHost.ActualWidth) && clipHost.ActualWidth > 0 &&
+            !double.IsNaN(clipHost.ActualHeight) && clipHost.ActualHeight > 0)
+        {
+            var rect = new Rect(0, 0, clipHost.ActualWidth, clipHost.ActualHeight);
+            if (clipRect.Rect != rect)
+                clipRect.Rect = rect;
+        }
+
+        if (prevBrush == null || currBrush == null)
+            return;
+
+        Point topLeft = panel.TranslatePoint(new Point(0, 0), RootGrid);
+        if (double.IsNaN(topLeft.X) || double.IsInfinity(topLeft.X) ||
+            double.IsNaN(topLeft.Y) || double.IsInfinity(topLeft.Y))
+            return;
+
+        double x = Math.Clamp(topLeft.X / rootW, 0.0, 0.99);
+        double y = Math.Clamp(topLeft.Y / rootH, 0.0, 0.99);
+        double w = Math.Clamp(pw / rootW, 0.01, 1.0 - x);
+        double h = Math.Clamp(ph / rootH, 0.01, 1.0 - y);
+        var vb = new Rect(x, y, w, h);
+
+        if (prevBrush.Viewbox != vb) prevBrush.Viewbox = vb;
+        if (currBrush.Viewbox != vb) currBrush.Viewbox = vb;
+    }
+
+    /// <summary>
+    /// 玻璃材质三件套（深浅主题差异化适配）：
+    /// - 深色系：低不透明度暗底 + 1px 纵向三段式白色发丝/顶部 Inset 高光边框（22% -> 10%@5% -> 4%）；
+    /// - 浅色系：高明度柔白底（#C8FFFFFF 等）+ 极淡深色发丝边框，防止浅色模式下玻璃发灰、黑字发虚。
+    /// </summary>
+    private void ApplyGlassMaterialStyling()
+    {
+        if (SidebarGlassTint == null || PlayerPillGlassTint == null)
+            return;
+
+        string intensity = NormalizedGlassIntensity;
+        bool isOff = intensity == "Off";
+        bool isStrong = intensity == "High";
+        bool isLight = IsCurrentThemeLight;
+        bool isWarmSand = _settings.ThemePreset == "WarmSand";
+
+        // 按三档画质挂载或彻底卸载实时 VisualBrush / BlurEffect / 折射 ShaderEffect
+        SetLiveVisualBrushActive(isStrong && !_isSidebarAnimating);
+
+        var topHighlightBrush = FreezeBrush(isLight
+            ? Color.FromArgb(isStrong ? (byte)230 : (byte)204, 255, 255, 255)
+            : Color.FromArgb(isStrong ? (byte)112 : (byte)86, 255, 255, 255));
+        if (PlayerPillTopHighlight != null)
+        {
+            PlayerPillTopHighlight.Background = topHighlightBrush;
+            PlayerPillTopHighlight.Visibility = isLight ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (SidebarTopHighlight != null) SidebarTopHighlight.Background = topHighlightBrush;
+        if (CollapsedRailTopHighlight != null) CollapsedRailTopHighlight.Background = topHighlightBrush;
+
+        // 浅色模式专属：奶白高光玻璃胶囊（外细灰 #1E000000 + 内亮白高光 #F0->#40->#B8 + 漫反射悬浮投影）
+        if (isLight)
+        {
+            var outerCrisp = FreezeBrush(Color.FromArgb(0x1E, 0, 0, 0));
+            var innerSpecular = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb(0xF0, 255, 255, 255), 0.00),
+                    new(Color.FromArgb(0x40, 255, 255, 255), 0.50),
+                    new(Color.FromArgb(0xB8, 255, 255, 255), 1.00)
+                },
+                new Point(0, 0), new Point(0, 1));
+            innerSpecular.Freeze();
+
+            Color topCol = isWarmSand ? Color.FromArgb(0xCC, 252, 251, 248) : Color.FromArgb(0xCC, 255, 255, 255);
+            Color botCol = isWarmSand ? Color.FromArgb(0xAD, 252, 251, 248) : Color.FromArgb(0xAD, 255, 255, 255);
+            var creamyWhiteGrad = new LinearGradientBrush(topCol, botCol, new Point(0, 0), new Point(0, 1));
+            creamyWhiteGrad.Freeze();
+
+            if (TopPlayerBarBorder != null) TopPlayerBarBorder.BorderBrush = outerCrisp;
+            if (SearchBarBorder != null) SearchBarBorder.BorderBrush = outerCrisp;
+            if (TopRightControlsBorder != null)
+            {
+                TopRightControlsBorder.BorderBrush = outerCrisp;
+                TopRightControlsBorder.Background = creamyWhiteGrad;
+            }
+
+            if (PlayerPillInnerSpecular != null) { PlayerPillInnerSpecular.BorderBrush = innerSpecular; PlayerPillInnerSpecular.Visibility = Visibility.Visible; }
+            if (SearchBarInnerSpecular != null) { SearchBarInnerSpecular.BorderBrush = innerSpecular; SearchBarInnerSpecular.Visibility = Visibility.Visible; }
+            if (TopRightControlsInnerSpecular != null) { TopRightControlsInnerSpecular.BorderBrush = innerSpecular; TopRightControlsInnerSpecular.Visibility = Visibility.Visible; }
+
+            if (PlayerPillShadowEffect != null) { PlayerPillShadowEffect.BlurRadius = 26; PlayerPillShadowEffect.ShadowDepth = 6; PlayerPillShadowEffect.Direction = 270; PlayerPillShadowEffect.Opacity = 0.10; PlayerPillShadowEffect.Color = Colors.Black; }
+            if (SearchBarShadowBorder != null) SearchBarShadowBorder.Visibility = Visibility.Visible;
+            if (SearchBarShadowEffect != null) { SearchBarShadowEffect.BlurRadius = 26; SearchBarShadowEffect.ShadowDepth = 6; SearchBarShadowEffect.Direction = 270; SearchBarShadowEffect.Opacity = 0.10; SearchBarShadowEffect.Color = Colors.Black; }
+            if (TopRightControlsShadowBorder != null) TopRightControlsShadowBorder.Visibility = Visibility.Visible;
+            if (TopRightControlsShadowEffect != null) { TopRightControlsShadowEffect.BlurRadius = 26; TopRightControlsShadowEffect.ShadowDepth = 6; TopRightControlsShadowEffect.Direction = 270; TopRightControlsShadowEffect.Opacity = 0.10; TopRightControlsShadowEffect.Color = Colors.Black; }
+        }
+        else
+        {
+            if (PlayerPillInnerSpecular != null) PlayerPillInnerSpecular.Visibility = Visibility.Collapsed;
+            if (SearchBarInnerSpecular != null) SearchBarInnerSpecular.Visibility = Visibility.Collapsed;
+            if (TopRightControlsInnerSpecular != null) TopRightControlsInnerSpecular.Visibility = Visibility.Collapsed;
+            if (SearchBarShadowBorder != null) SearchBarShadowBorder.Visibility = Visibility.Collapsed;
+            if (TopRightControlsShadowBorder != null) TopRightControlsShadowBorder.Visibility = Visibility.Collapsed;
+            if (TopRightControlsBorder != null)
+            {
+                TopRightControlsBorder.SetResourceReference(Border.BackgroundProperty, "ThemeSettingsBgBrush");
+                TopRightControlsBorder.SetResourceReference(Border.BorderBrushProperty, "ThemeBorderBrush");
+            }
+            if (PlayerPillShadowEffect != null) { PlayerPillShadowEffect.BlurRadius = 26; PlayerPillShadowEffect.ShadowDepth = 7; PlayerPillShadowEffect.Direction = 315; PlayerPillShadowEffect.Opacity = 0.30; PlayerPillShadowEffect.Color = Color.FromRgb(0x22, 0x12, 0x0C); }
+        }
+
+        // 1) 1px 纵向三段式发丝边框 + 顶部高光（深浅主题完全差异化）
+        LinearGradientBrush borderBrush;
+        if (isLight)
+        {
+            byte topA = isStrong ? (byte)34 : (byte)26;
+            byte midA = isStrong ? (byte)18 : (byte)14;
+            byte botA = isStrong ? (byte)22 : (byte)18;
+            Color c = isWarmSand ? Color.FromRgb(28, 24, 20) : Color.FromRgb(0, 0, 0);
+            borderBrush = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb(topA, c.R, c.G, c.B), 0.00),
+                    new(Color.FromArgb(midA, c.R, c.G, c.B), 0.05),
+                    new(Color.FromArgb(botA, c.R, c.G, c.B), 1.00)
+                },
+                new Point(0, 0), new Point(0, 1));
+        }
+        else
+        {
+            byte topA = isStrong ? (byte)66 : (byte)56;   // ~22%–26% 顶部白色 Inset 高光
+            byte midA = isStrong ? (byte)30 : (byte)26;   // ~10%–12% 在 5% 处快速收束
+            byte botA = isStrong ? (byte)14 : (byte)10;   // ~4%–5% 底部发丝边
+            borderBrush = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb(topA, 255, 255, 255), 0.00),
+                    new(Color.FromArgb(midA, 255, 255, 255), 0.05),
+                    new(Color.FromArgb(botA, 255, 255, 255), 1.00)
+                },
+                new Point(0, 0), new Point(0, 1));
+        }
+        borderBrush.Freeze();
+
+        if (UnifiedSidebar != null) UnifiedSidebar.BorderBrush = borderBrush;
+        if (CollapsedRailBorder != null) CollapsedRailBorder.BorderBrush = borderBrush;
+        if (!isLight && TopPlayerBarBorder != null) TopPlayerBarBorder.BorderBrush = borderBrush;
+        if (!isLight && SearchBarBorder != null) SearchBarBorder.BorderBrush = borderBrush;
+        if (QueuePanel != null) QueuePanel.BorderBrush = borderBrush;
+        if (SettingsCardBorder != null) SettingsCardBorder.BorderBrush = borderBrush;
+
+        // 2) 各面板低不透明度玻璃底色（关闭时回退常规实感底色）
+        if (isOff)
+        {
+            SetGlassLayersVisible(false);
+            if (isLight)
+            {
+                Color baseCol = isWarmSand ? Color.FromRgb(250, 249, 246) : Color.FromRgb(255, 255, 255);
+                SidebarGlassTint.Background = FreezeBrush(Color.FromArgb(242, baseCol.R, baseCol.G, baseCol.B));
+                PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(245, baseCol.R, baseCol.G, baseCol.B));
+                if (SearchGlassTint != null) SearchGlassTint.Background = FreezeBrush(Color.FromArgb(228, baseCol.R, baseCol.G, baseCol.B));
+                if (QueueGlassTint != null) QueueGlassTint.Background = FreezeBrush(Color.FromArgb(250, baseCol.R, baseCol.G, baseCol.B));
+                if (SettingsGlassTint != null) SettingsGlassTint.Background = FreezeBrush(Color.FromArgb(252, baseCol.R, baseCol.G, baseCol.B));
+            }
+            else
+            {
+                Color baseCol = _settings.ThemePreset == "PureBlack" ? Color.FromRgb(16, 16, 18) : Color.FromRgb(28, 28, 32);
+                SidebarGlassTint.Background = FreezeBrush(Color.FromArgb(236, baseCol.R, baseCol.G, baseCol.B));
+                PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(240, baseCol.R, baseCol.G, baseCol.B));
+                if (SearchGlassTint != null) SearchGlassTint.Background = FreezeBrush(Color.FromArgb(210, baseCol.R, baseCol.G, baseCol.B));
+                if (QueueGlassTint != null) QueueGlassTint.Background = FreezeBrush(Color.FromArgb(248, baseCol.R, baseCol.G, baseCol.B));
+                if (SettingsGlassTint != null) SettingsGlassTint.Background = FreezeBrush(Color.FromArgb(250, baseCol.R, baseCol.G, baseCol.B));
+            }
+            return;
+        }
+
+        SetGlassLayersVisible(true);
+
+        if (isLight)
+        {
+            // 浅色系：侧栏保持 ~45% 通透白底，底部播放胶囊 35%~45% 高通透，搜索框 68%~75% 奶白高光
+            Color baseCol = isWarmSand ? Color.FromRgb(252, 250, 246) : Color.FromRgb(255, 255, 255);
+            byte sideAlpha = isStrong ? (byte)102 : (byte)115; // 40% (#66) ~ 45% (#73)
+            SidebarGlassTint.Background = FreezeBrush(Color.FromArgb(sideAlpha, baseCol.R, baseCol.G, baseCol.B));
+
+            // 底部播放栏：高通透 35%~45% 浅白纵向渐变（顶部 #73FFFFFF -> 底部 #59FFFFFF），让专辑环境色与背后滚动封面通透呈现
+            var pillTranslucentBrush = new LinearGradientBrush(
+                Color.FromArgb(isStrong ? (byte)0x66 : (byte)0x73, baseCol.R, baseCol.G, baseCol.B),
+                Color.FromArgb(isStrong ? (byte)0x4E : (byte)0x59, baseCol.R, baseCol.G, baseCol.B),
+                new Point(0, 0), new Point(0, 1));
+            pillTranslucentBrush.Freeze();
+            PlayerPillGlassTint.Background = pillTranslucentBrush;
+
+            // 搜索框保持清透奶白高光渐变（#CCFFFFFF -> #ADFFFFFF）
+            byte topAlpha = isStrong ? (byte)0xC0 : (byte)0xCC;
+            byte botAlpha = isStrong ? (byte)0xA4 : (byte)0xAD;
+            var searchCreamyBrush = new LinearGradientBrush(
+                Color.FromArgb(topAlpha, baseCol.R, baseCol.G, baseCol.B),
+                Color.FromArgb(botAlpha, baseCol.R, baseCol.G, baseCol.B),
+                new Point(0, 0), new Point(0, 1));
+            searchCreamyBrush.Freeze();
+            if (SearchGlassTint != null) SearchGlassTint.Background = searchCreamyBrush;
+            if (QueueGlassTint != null) QueueGlassTint.Background = FreezeBrush(Color.FromArgb(isStrong ? (byte)128 : (byte)148, baseCol.R, baseCol.G, baseCol.B));
+            if (SettingsGlassTint != null) SettingsGlassTint.Background = FreezeBrush(Color.FromArgb(isStrong ? (byte)154 : (byte)176, baseCol.R, baseCol.G, baseCol.B));
+        }
+        else
+        {
+            // 深色系：通透低不透明度暗色底，让 480×270 封面模糊快照与底栏实时滚动内容自然透出
+            Color baseCol = _settings.ThemePreset == "PureBlack" ? Color.FromRgb(12, 12, 16) : Color.FromRgb(20, 20, 28);
+            byte sideAlpha = isStrong ? (byte)124 : (byte)156;
+            SidebarGlassTint.Background = FreezeBrush(Color.FromArgb(sideAlpha, baseCol.R, baseCol.G, baseCol.B));
+            PlayerPillGlassTint.Background = FreezeBrush(Color.FromArgb(isStrong ? (byte)102 : (byte)126, baseCol.R, baseCol.G, baseCol.B));
+            if (SearchGlassTint != null) SearchGlassTint.Background = FreezeBrush(Color.FromArgb(isStrong ? (byte)86 : (byte)114, baseCol.R, baseCol.G, baseCol.B));
+            if (QueueGlassTint != null) QueueGlassTint.Background = FreezeBrush(Color.FromArgb(isStrong ? (byte)150 : (byte)184, baseCol.R, baseCol.G, baseCol.B));
+            if (SettingsGlassTint != null) SettingsGlassTint.Background = FreezeBrush(Color.FromArgb(isStrong ? (byte)166 : (byte)198, baseCol.R, baseCol.G, baseCol.B));
+        }
+    }
+
+    private void SetGlassLayersVisible(bool visible)
+    {
+        var vis = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (ShellAmbientSurfaceHost != null) ShellAmbientSurfaceHost.Visibility = vis;
+        if (ShellAmbientGlassPrev != null) ShellAmbientGlassPrev.Visibility = vis;
+        if (ShellAmbientGlassCurr != null) ShellAmbientGlassCurr.Visibility = vis;
+        if (SidebarGlassPrev != null) SidebarGlassPrev.Visibility = vis;
+        if (SidebarGlassCurr != null) SidebarGlassCurr.Visibility = vis;
+        if (CollapsedRailGlassPrev != null) CollapsedRailGlassPrev.Visibility = vis;
+        if (CollapsedRailGlassCurr != null) CollapsedRailGlassCurr.Visibility = vis;
+        if (PlayerPillAmbientPrev != null) PlayerPillAmbientPrev.Visibility = vis;
+        if (PlayerPillAmbientCurr != null) PlayerPillAmbientCurr.Visibility = vis;
+        if (SearchGlassPrev != null) SearchGlassPrev.Visibility = vis;
+        if (SearchGlassCurr != null) SearchGlassCurr.Visibility = vis;
+        if (QueueGlassPrev != null) QueueGlassPrev.Visibility = vis;
+        if (QueueGlassCurr != null) QueueGlassCurr.Visibility = vis;
+        if (SettingsGlassPrev != null) SettingsGlassPrev.Visibility = vis;
+        if (SettingsGlassCurr != null) SettingsGlassCurr.Visibility = vis;
+    }
+
+    private void ReleaseLiquidGlassSnapshots()
+    {
+        Interlocked.Increment(ref _glassRenderGeneration);
+        _currentGlassSnapshots = null;
+        if (ShellAmbientGlassPrev != null) ShellAmbientGlassPrev.Source = null;
+        if (ShellAmbientGlassCurr != null) ShellAmbientGlassCurr.Source = null;
+        if (SidebarGlassPrevBrush != null) SidebarGlassPrevBrush.ImageSource = null;
+        if (SidebarGlassCurrBrush != null) SidebarGlassCurrBrush.ImageSource = null;
+        if (CollapsedRailGlassPrevBrush != null) CollapsedRailGlassPrevBrush.ImageSource = null;
+        if (CollapsedRailGlassCurrBrush != null) CollapsedRailGlassCurrBrush.ImageSource = null;
+        if (PlayerPillAmbientPrevBrush != null) PlayerPillAmbientPrevBrush.ImageSource = null;
+        if (PlayerPillAmbientCurrBrush != null) PlayerPillAmbientCurrBrush.ImageSource = null;
+        if (SearchGlassPrevBrush != null) SearchGlassPrevBrush.ImageSource = null;
+        if (SearchGlassCurrBrush != null) SearchGlassCurrBrush.ImageSource = null;
+        if (QueueGlassPrevBrush != null) QueueGlassPrevBrush.ImageSource = null;
+        if (QueueGlassCurrBrush != null) QueueGlassCurrBrush.ImageSource = null;
+        if (SettingsGlassPrevBrush != null) SettingsGlassPrevBrush.ImageSource = null;
+        if (SettingsGlassCurrBrush != null) SettingsGlassCurrBrush.ImageSource = null;
+    }
+
+    /// <summary>切歌或切换主题/玻璃强度时后台异步生成 3 档 480×270 冻结快照，并执行 350ms 双图层交叉淡入淡出。</summary>
+    private async Task RefreshLiquidGlassSnapshotsAsync(CancellationToken ct = default)
+    {
+        if (_isInLowPowerBackground)
+            return;
+
+        string intensity = NormalizedGlassIntensity;
+        if (intensity == "Off")
+        {
+            ReleaseLiquidGlassSnapshots();
+            return;
+        }
+
+        int gen = Interlocked.Increment(ref _glassRenderGeneration);
+        var cover = _lastCoverSourceForGlass;
+        var palette = _lastCoverPalette;
+        bool isLight = IsCurrentThemeLight;
+        bool isStrong = intensity == "High";
+
+        LiquidGlassSnapshots? snapshots;
+        try
+        {
+            snapshots = await Task.Run(() => LiquidGlassService.GenerateSnapshots(cover, palette, isLight, intensity), ct);
+        }
+        catch (OperationCanceledException) { return; }
+        catch { return; }
+
+        if (snapshots == null || ct.IsCancellationRequested || gen != _glassRenderGeneration || _isInLowPowerBackground)
+            return;
+
+        _currentGlassSnapshots = snapshots;
+
+        // 1) 主壳体大表面流光氛围（Surface 档 40-46px 模糊；底图常亮 + 顶层单向淡入）
+        double shellOpacity = isLight
+            ? (isStrong ? 0.62 : 0.44)
+            : (_settings.ThemePreset == "Dynamic" ? (isStrong ? 0.80 : 0.60) : (isStrong ? 0.56 : 0.38));
+        CrossfadeShellAmbientImage(snapshots.Surface, shellOpacity, gen);
+
+        // 2) 小控件档（12-20px 模糊 + 略提亮度）：底部播放栏底层专辑氛围色（与实时滚动层叠加）+ 搜索框
+        CrossfadeGlassPair(TopPlayerBarBorder, PlayerPillAmbientPrev, PlayerPillAmbientPrevBrush, PlayerPillAmbientCurr, PlayerPillAmbientCurrBrush, snapshots.SmallControl, 1.0, gen);
+        CrossfadeGlassPair(SearchBarBorder, SearchGlassPrev, SearchGlassPrevBrush, SearchGlassCurr, SearchGlassCurrBrush, snapshots.SmallControl, 1.0, gen);
+
+        // 3) 大面板档（24-30px 模糊）：侧边栏、折叠窄栏、待播清单、设置弹窗
+        CrossfadeGlassPair(UnifiedSidebar, SidebarGlassPrev, SidebarGlassPrevBrush, SidebarGlassCurr, SidebarGlassCurrBrush, snapshots.Panel, 1.0, gen);
+        CrossfadeGlassPair(CollapsedRailBorder, CollapsedRailGlassPrev, CollapsedRailGlassPrevBrush, CollapsedRailGlassCurr, CollapsedRailGlassCurrBrush, snapshots.Panel, 1.0, gen);
+        CrossfadeGlassPair(QueuePanel, QueueGlassPrev, QueueGlassPrevBrush, QueueGlassCurr, QueueGlassCurrBrush, snapshots.Panel, 1.0, gen);
+        CrossfadeGlassPair(SettingsCardBorder, SettingsGlassPrev, SettingsGlassPrevBrush, SettingsGlassCurr, SettingsGlassCurrBrush, snapshots.Panel, 1.0, gen);
+
+        UpdateGlassBackdropRects();
+    }
+
+    private void CrossfadeShellAmbientImage(System.Windows.Media.Imaging.BitmapSource newBmp, double targetOpacity, int gen)
+    {
+        if (ShellAmbientSurfaceHost == null || ShellAmbientGlassPrev == null || ShellAmbientGlassCurr == null) return;
+
+        // 外层容器统一承载目标不透明度；内部 Prev 永远为 1.0，Curr 仅单向 0.0 -> 1.0 淡入，数学上 0% 透底闪烁！
+        ShellAmbientSurfaceHost.Opacity = targetOpacity;
+
+        var baseSource = (ShellAmbientGlassCurr.Opacity > 0.5 && ShellAmbientGlassCurr.Source != null)
+            ? ShellAmbientGlassCurr.Source
+            : (ShellAmbientGlassPrev.Source ?? ShellAmbientGlassCurr.Source);
+        ShellAmbientGlassPrev.BeginAnimation(OpacityProperty, null);
+        ShellAmbientGlassCurr.BeginAnimation(OpacityProperty, null);
+
+        if (baseSource != null)
+        {
+            ShellAmbientGlassPrev.Source = baseSource;
+            ShellAmbientGlassPrev.Opacity = 1.0;
+            ShellAmbientGlassCurr.Source = newBmp;
+            ShellAmbientGlassCurr.Opacity = 0.0;
+
+            var fadeIn = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(350)) { EasingFunction = SharedEaseOutCubic };
+            fadeIn.Completed += (_, _) =>
+            {
+                if (gen != _glassRenderGeneration)
+                    return;
+                ShellAmbientGlassPrev.Source = newBmp;
+                ShellAmbientGlassPrev.Opacity = 1.0;
+                ShellAmbientGlassCurr.BeginAnimation(OpacityProperty, null);
+                ShellAmbientGlassCurr.Opacity = 0.0;
+            };
+            ShellAmbientGlassCurr.BeginAnimation(OpacityProperty, fadeIn);
+        }
+        else
+        {
+            ShellAmbientGlassPrev.Source = newBmp;
+            ShellAmbientGlassPrev.Opacity = 1.0;
+            ShellAmbientGlassCurr.Opacity = 0.0;
+            ShellAmbientSurfaceHost.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0.0, targetOpacity, TimeSpan.FromMilliseconds(320)) { EasingFunction = SharedEaseOutCubic });
+        }
+    }
+
+    private void CrossfadeGlassPair(
+        FrameworkElement? host,
+        Border? prevLayer,
+        ImageBrush? prevBrush,
+        Border? currLayer,
+        ImageBrush? currBrush,
+        System.Windows.Media.Imaging.BitmapSource newBmp,
+        double targetOpacity,
+        int gen)
+    {
+        if (prevLayer == null || prevBrush == null || currLayer == null || currBrush == null)
+            return;
+
+        prevLayer.BeginAnimation(OpacityProperty, null);
+        currLayer.BeginAnimation(OpacityProperty, null);
+
+        // 隐藏态面板直接固化到底层 Prev，零动画开销
+        if (host == null || !host.IsVisible)
+        {
+            prevBrush.ImageSource = newBmp;
+            prevLayer.Opacity = targetOpacity;
+            currLayer.Opacity = 0.0;
+            return;
+        }
+
+        var existing = (currLayer.Opacity > 0.5 && currBrush.ImageSource != null)
+            ? currBrush.ImageSource
+            : (prevBrush.ImageSource ?? currBrush.ImageSource);
+        if (existing != null)
+        {
+            // 底图 Prev 常亮 1.0 垫底，顶层 Curr 单向 0 -> targetOpacity 淡入，完成后固化到 Prev 并重置 Curr=0
+            prevBrush.ImageSource = existing;
+            prevLayer.Opacity = targetOpacity;
+            currBrush.ImageSource = newBmp;
+            currLayer.Opacity = 0.0;
+
+            var fadeIn = new DoubleAnimation(0.0, targetOpacity, TimeSpan.FromMilliseconds(350)) { EasingFunction = SharedEaseOutCubic };
+            fadeIn.Completed += (_, _) =>
+            {
+                if (gen != _glassRenderGeneration)
+                    return;
+                prevBrush.ImageSource = newBmp;
+                prevLayer.Opacity = targetOpacity;
+                currLayer.BeginAnimation(OpacityProperty, null);
+                currLayer.Opacity = 0.0;
+            };
+            currLayer.BeginAnimation(OpacityProperty, fadeIn);
+        }
+        else
+        {
+            prevBrush.ImageSource = newBmp;
+            prevLayer.Opacity = 0.0;
+            currLayer.Opacity = 0.0;
+            prevLayer.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0.0, targetOpacity, TimeSpan.FromMilliseconds(300)) { EasingFunction = SharedEaseOutCubic });
+        }
+    }
+
+    private void UpdateGlassIntensityVisuals()
+    {
+        if (GlassOptOff == null || GlassOptStandard == null || GlassOptStrong == null) return;
+        var activeBg = Application.Current.Resources["ThemeAccentBrush"] as Brush ?? BrushNeteaseRed;
+        var normalFg = Application.Current.Resources["ThemeTextSecondary"] as Brush ?? Brushes.Gray;
+        string mode = NormalizedGlassIntensity;
+
+        (Button Btn, string Key)[] opts =
+        [
+            (GlassOptOff, "Off"),
+            (GlassOptStandard, "Standard"),
+            (GlassOptStrong, "High")
+        ];
+        foreach (var (btn, key) in opts)
+        {
+            bool active = mode == key;
+            btn.Background = active ? activeBg : Brushes.Transparent;
+            btn.Foreground = active ? Brushes.White : normalFg;
+            btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+    }
+
+    private void GlassIntensity_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string intensity)
+        {
+            string normalized = intensity is "Off" or "High" ? intensity : "Standard";
+            if (string.Equals(NormalizedGlassIntensity, normalized, StringComparison.OrdinalIgnoreCase) && _settings.GlassQualityUserCustomized)
+                return;
+
+            _settings.GlassIntensity = normalized;
+            _settings.GlassQualityUserCustomized = true;
+            AppSettingsService.Save(_settings);
+            UpdateGlassIntensityVisuals();
+            ApplyGlassMaterialStyling();
+            UpdateGlassBackdropRects();
+            _ = RefreshLiquidGlassSnapshotsAsync();
+        }
     }
 
     // 窄窗口时先收掉音量滑杆，给中间的 LCD 胶囊留出空间，避免它压到两边的按钮。
@@ -5812,6 +8085,89 @@ public partial class MainWindow : Window
 
     private bool _isSettingsOpen;
 
+    private DispatcherTimer? _whatsNewCountdownTimer;
+    private int _whatsNewCountdownRemaining;
+
+    private void MaybeShowWhatsNewModal()
+    {
+        if (string.Equals(_settings.LastSeenVersion, AppSettings.CurrentAppVersion, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        if (WhatsNewOverlay == null) return;
+
+        // 每次版本更新首次打开强制 5 秒阅读倒计时，防止误触跳过重要更新说明
+        _whatsNewCountdownRemaining = 5;
+        UpdateWhatsNewCountdownUi();
+
+        _whatsNewCountdownTimer?.Stop();
+        _whatsNewCountdownTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _whatsNewCountdownTimer.Tick += (_, _) =>
+        {
+            _whatsNewCountdownRemaining = Math.Max(0, _whatsNewCountdownRemaining - 1);
+            UpdateWhatsNewCountdownUi();
+            if (_whatsNewCountdownRemaining <= 0)
+                _whatsNewCountdownTimer?.Stop();
+        };
+        _whatsNewCountdownTimer.Start();
+
+        WhatsNewOverlay.Visibility = Visibility.Visible;
+        WhatsNewOverlay.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)) { EasingFunction = SharedEaseOutCubic });
+        WhatsNewCardTranslate?.BeginAnimation(TranslateTransform.YProperty,
+            new DoubleAnimation(18, 0, TimeSpan.FromMilliseconds(240)) { EasingFunction = SharedEaseOutExpo });
+    }
+
+    private void UpdateWhatsNewCountdownUi()
+    {
+        bool locked = _whatsNewCountdownRemaining > 0;
+        if (WhatsNewConfirmBtn != null)
+        {
+            WhatsNewConfirmBtn.IsEnabled = !locked;
+            WhatsNewConfirmBtn.Opacity = locked ? 0.58 : 1.0;
+        }
+        if (WhatsNewConfirmBtnText != null)
+            WhatsNewConfirmBtnText.Text = locked ? $"请先阅读 ({_whatsNewCountdownRemaining}s)" : "开始体验";
+        if (WhatsNewCloseBtn != null)
+        {
+            WhatsNewCloseBtn.IsEnabled = !locked;
+            WhatsNewCloseBtn.Opacity = locked ? 0.35 : 1.0;
+        }
+    }
+
+    private void CloseWhatsNew_Click(object sender, RoutedEventArgs e)
+    {
+        if (WhatsNewOverlay == null || WhatsNewOverlay.Visibility != Visibility.Visible)
+            return;
+        if (_whatsNewCountdownRemaining > 0)
+            return;
+
+        _whatsNewCountdownTimer?.Stop();
+        _settings.LastSeenVersion = AppSettings.CurrentAppVersion;
+        AppSettingsService.Save(_settings);
+
+        var fadeOut = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(160)) { EasingFunction = SharedEaseOutCubic };
+        fadeOut.Completed += (_, _) => WhatsNewOverlay.Visibility = Visibility.Collapsed;
+        WhatsNewOverlay.BeginAnimation(OpacityProperty, fadeOut);
+        WhatsNewCardTranslate?.BeginAnimation(TranslateTransform.YProperty,
+            new DoubleAnimation(0, 12, TimeSpan.FromMilliseconds(160)) { EasingFunction = SharedEaseOutCubic });
+    }
+
+    private void WhatsNewBackdrop_MouseDown(object sender, MouseButtonEventArgs e) => CloseWhatsNew_Click(sender, e);
+    private void WhatsNewCard_MouseDown(object sender, MouseButtonEventArgs e) => e.Handled = true;
+
+    private void CopyQQGroup_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Clipboard.SetText("760634229");
+            ShowToast("已复制 QQ 交流群号：760634229");
+        }
+        catch
+        {
+            ShowToast("QQ 交流群号：760634229");
+        }
+    }
+
     private void SettingsBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_isSettingsOpen)
@@ -5819,7 +8175,8 @@ public partial class MainWindow : Window
         _isSettingsOpen = true;
 
         SettingsOverlay.Visibility = Visibility.Visible;
-        SettingsCard.CacheMode = new BitmapCache();
+        SettingsCard.CacheMode = new BitmapCache { EnableClearType = true };
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateGlassBackdropRects);
 
         var fadeIn = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = SharedEaseOutQuart };
         fadeIn.Completed += (_, _) =>
@@ -5846,7 +8203,7 @@ public partial class MainWindow : Window
             return;
         _isSettingsOpen = false;
 
-        SettingsCard.CacheMode = new BitmapCache();
+        SettingsCard.CacheMode = new BitmapCache { EnableClearType = true };
         var fadeOut = new DoubleAnimation(SettingsOverlay.Opacity, 0.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = SharedEaseInCubic };
         fadeOut.Completed += (_, _) =>
         {
@@ -5951,8 +8308,25 @@ public partial class MainWindow : Window
 
     private void UpdateFpsPresetVisuals()
     {
-        if (FpsOpt60 == null) return;
-        UpdateOptionPresetVisuals(_settings.TargetFps, (FpsOpt60, 60), (FpsOpt120, 120), (FpsOpt144, 144));
+        if (FpsOpt30 == null) return;
+        var activeBg = Application.Current.Resources["ThemeAccentBrush"] as Brush ?? BrushNeteaseRed;
+        var normalFg = Application.Current.Resources["ThemeTextSecondary"] as Brush ?? Brushes.Gray;
+        int fps = _settings.TargetFps is 30 or 60 or 120 ? _settings.TargetFps : 0;
+
+        (Button Btn, int Value)[] opts =
+        [
+            (FpsOpt30, 30),
+            (FpsOpt60, 60),
+            (FpsOpt120, 120),
+            (FpsOptVsync, 0)
+        ];
+        foreach (var (btn, val) in opts)
+        {
+            bool active = fps == val;
+            btn.Background = active ? activeBg : Brushes.Transparent;
+            btn.Foreground = active ? Brushes.White : normalFg;
+            btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
     }
 
     private void RefreshSettingsDynamicInfo()
@@ -5960,6 +8334,7 @@ public partial class MainWindow : Window
         UpdateQualityBadgeTexts();
         UpdateThemeCardHighlights();
         UpdateFadePresetVisuals();
+        UpdateLyricsBgStyleVisuals();
         UpdateFpsPresetVisuals();
 
         if (_api.CurrentUser.IsLoggedIn)
@@ -6104,16 +8479,184 @@ public partial class MainWindow : Window
         if (_initializingSettings) return;
 
         _settings.UltraLowMemoryMode = false;
-        _settings.EnableAmbientMotion = true;
+        if (ChkAutoHideMaster != null)
+            _settings.AutoHideImmersiveControls = ChkAutoHideMaster.IsChecked == true;
+        if (ChkAutoHideLyrics != null)
+            _settings.AutoHideOnLyricsPage = ChkAutoHideLyrics.IsChecked == true;
+        if (ChkAutoHideCoverFocus != null)
+            _settings.AutoHideOnCoverFocusPage = ChkAutoHideCoverFocus.IsChecked == true;
+        if (AutoHideSubPanel != null)
+            AutoHideSubPanel.Visibility = _settings.AutoHideImmersiveControls ? Visibility.Visible : Visibility.Collapsed;
+        SyncImmersiveAutoHideTimer();
+        bool blurChanged = _settings.EnableLyricBlur != (ChkLyricBlur.IsChecked == true);
         _settings.EnableLyricBlur = ChkLyricBlur.IsChecked == true;
+        if (ChkCoverRhythm != null)
+            _settings.EnableCoverRhythm = ChkCoverRhythm.IsChecked == true;
+        if (ChkLyricsVisualizer != null)
+            _settings.EnableLyricsVisualizer = ChkLyricsVisualizer.IsChecked == true;
+        if (LyricsVisualizerHost != null)
+            LyricsVisualizerHost.Visibility = _settings.EnableLyricsVisualizer ? Visibility.Visible : Visibility.Collapsed;
 
-        if (!_settings.EnableLyricBlur)
+        if (!_settings.EnableAmbientMotion)
+            PauseAmbientMotion();
+        else if (_isLyricsViewOpen)
+            ResumeAmbientMotion();
+
+        if (blurChanged)
         {
-            foreach (var l in _lyrics) l.BlurRadius = 0;
+            for (int i = 0; i < _lyrics.Count; i++)
+                _lyrics[i].BlurRadius = !_settings.EnableLyricBlur ? 0 : _activeLyricIndex < 0 ? 3.2
+                    : Math.Abs(i - _activeLyricIndex) switch { 0 => 0, 1 => 1.5, _ => 3.2 };
+        }
+        if (!_settings.EnableCoverRhythm)
+        {
+            if (BigCoverBeatScale != null) { BigCoverBeatScale.ScaleX = 1.0; BigCoverBeatScale.ScaleY = 1.0; }
+            if (BigCoverBeatRotate != null) BigCoverBeatRotate.Angle = 0.0;
+            if (BigCoverAuraScale != null) { BigCoverAuraScale.ScaleX = 1.0; BigCoverAuraScale.ScaleY = 1.0; }
+            if (BigCoverAura != null) BigCoverAura.Opacity = 0.24;
+        }
+
+        if (_isLyricsViewOpen)
+        {
+            if (_settings.EnableAmbientMotion || _settings.EnableCoverRhythm || _settings.EnableLyricsVisualizer)
+                StartCoverRhythm();
+            else
+                StopCoverRhythm();
         }
 
         AppSettingsService.Save(_settings);
         RefreshLiveMemoryLabel();
+    }
+
+    private string NormalizedLyricsBgStyle =>
+        string.Equals(_settings.LyricsBackgroundStyle, "DominantBlur", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(_settings.LyricsBackgroundStyle, "FluidGlow", StringComparison.OrdinalIgnoreCase)
+            ? "DominantBlur"
+            : "CinematicCover";
+
+    private bool IsCoverBlurBackdrop => NormalizedLyricsBgStyle == "CinematicCover";
+
+    private static readonly Brush CinematicSideFeatherMask = CreateCinematicSideFeatherMask();
+
+    private static Brush CreateCinematicSideFeatherMask()
+    {
+        var mask = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0.5),
+            EndPoint = new Point(1, 0.5)
+        };
+        mask.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), 0.0));
+        mask.GradientStops.Add(new GradientStop(Color.FromArgb(255, 0, 0, 0), 0.16));
+        mask.GradientStops.Add(new GradientStop(Color.FromArgb(255, 0, 0, 0), 0.84));
+        mask.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), 1.0));
+        mask.Freeze();
+        return mask;
+    }
+
+    private void ApplyLyricsBackgroundStyleVisuals()
+    {
+        bool isCinematic = NormalizedLyricsBgStyle == "CinematicCover";
+
+        if (AmbientBaseBrush != null && isCinematic)
+            AmbientBaseBrush.Color = Color.FromRgb(5, 5, 8);
+
+        if (LyricsMeshImage1 != null)
+        {
+            LyricsMeshImage1.Visibility = isCinematic ? Visibility.Visible : Visibility.Collapsed;
+            LyricsMeshImage1.Stretch = Stretch.UniformToFill;
+            LyricsMeshImage1.OpacityMask = null;
+            LyricsMeshImage1.Opacity = 0.0;
+        }
+        if (LyricsMeshPrevImage != null)
+        {
+            LyricsMeshPrevImage.Visibility = isCinematic ? Visibility.Visible : Visibility.Collapsed;
+            LyricsMeshPrevImage.Stretch = Stretch.UniformToFill;
+            LyricsMeshPrevImage.OpacityMask = null;
+            LyricsMeshPrevImage.Opacity = isCinematic ? 1.0 : 0.0;
+        }
+        if (Mesh1Scale != null)
+        {
+            Mesh1Scale.ScaleX = 1.10;
+            Mesh1Scale.ScaleY = 1.10;
+        }
+        if (Mesh1Rotate != null)
+            Mesh1Rotate.Angle = 0;
+        if (Mesh1Translate != null)
+        {
+            Mesh1Translate.X = 0;
+            Mesh1Translate.Y = 0;
+        }
+        if (LyricsMeshImage2 != null)
+        {
+            LyricsMeshImage2.Visibility = Visibility.Collapsed;
+            LyricsMeshImage2.Opacity = 0.0;
+        }
+        if (AmbientBlobsLayer != null)
+        {
+            AmbientBlobsLayer.Visibility = isCinematic ? Visibility.Collapsed : Visibility.Visible;
+            AmbientBlobsLayer.Opacity = isCinematic ? 0.0 : 0.88;
+        }
+        // 流光氛围模式下关闭多余的全屏渐变叠层（色彩、暗角与动态压暗已预烘焙进纹理），仅保留 1:1 原像素微弱防色带噪点层
+        if (LyricsCoverScrimLayer != null)
+        {
+            LyricsCoverScrimLayer.Visibility = isCinematic ? Visibility.Collapsed : Visibility.Visible;
+            LyricsCoverScrimLayer.Opacity = isCinematic ? 0.0 : 0.42;
+        }
+        if (LyricsCoverVignetteLayer != null)
+            LyricsCoverVignetteLayer.Visibility = Visibility.Collapsed;
+        if (LyricsDitherLayer != null)
+        {
+            LyricsDitherLayer.Visibility = Visibility.Visible;
+            LyricsDitherLayer.Opacity = 0.009;
+        }
+    }
+
+    private void UpdateLyricsBgStyleVisuals()
+    {
+        if (LyricsBgOptCinematic == null || LyricsBgOptDominant == null) return;
+        var activeBg = Application.Current.Resources["ThemeAccentBrush"] as Brush ?? BrushNeteaseRed;
+        var normalFg = Application.Current.Resources["ThemeTextSecondary"] as Brush ?? Brushes.Gray;
+        bool isCinematic = NormalizedLyricsBgStyle == "CinematicCover";
+
+        LyricsBgOptCinematic.Background = isCinematic ? activeBg : Brushes.Transparent;
+        LyricsBgOptCinematic.Foreground = isCinematic ? Brushes.White : normalFg;
+        LyricsBgOptDominant.Background = !isCinematic ? activeBg : Brushes.Transparent;
+        LyricsBgOptDominant.Foreground = !isCinematic ? Brushes.White : normalFg;
+    }
+
+    private async void LyricsBgStyle_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string style)
+        {
+            if (string.Equals(_settings.LyricsBackgroundStyle, style, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _settings.LyricsBackgroundStyle = style;
+            AppSettingsService.Save(_settings);
+            UpdateLyricsBgStyleVisuals();
+            ApplyLyricsBackgroundStyleVisuals();
+
+            string normalized = NormalizedLyricsBgStyle;
+            if (BigCoverImage?.Source is System.Windows.Media.Imaging.BitmapSource bmp)
+            {
+                if (normalized == "CinematicCover")
+                {
+                    var mesh = await Task.Run(() => CreateSoftMeshBitmap(bmp, normalized));
+                    if (mesh != null)
+                    {
+                        _lastSoftMeshBitmap = mesh;
+                        ApplyLyricsMeshWithCrossfade(mesh);
+                    }
+                }
+                else
+                {
+                    var palette = await Task.Run(() => ColorExtractor.Extract(bmp));
+                    AnimateAmbientPalette(palette);
+                }
+            }
+
+            ShowToast(normalized == "CinematicCover" ? "歌词页背景已切换为：流光氛围" : "歌词页背景已切换为：主色弥散");
+        }
     }
 
     private void FpsPreset_Click(object sender, RoutedEventArgs e)
@@ -6121,11 +8664,13 @@ public partial class MainWindow : Window
         if (sender is FrameworkElement fe && fe.Tag is string s && int.TryParse(s, out int fps))
         {
             _settings.TargetFps = fps;
-            CurrentFpsText.Text = $"当前刷新率：{fps} Hz";
+            CurrentFpsText.Text = FormatFpsStatusText(fps);
             UpdateFpsPresetVisuals();
             ApplyAmbientFrameRate(fps);
             AppSettingsService.Save(_settings);
-            ShowToast($"刷新率已设为 {fps} Hz（重启应用后全界面生效）");
+            ShowToast(fps <= 0
+                ? $"已切换为垂直同步（自动匹配显示器 {_monitorRefreshHz} Hz，重启生效）"
+                : $"刷新率已设为 {fps} Hz（重启应用后全界面生效）");
         }
     }
 
@@ -6162,6 +8707,28 @@ public partial class MainWindow : Window
 
     #endregion
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SetCursor(IntPtr hCursor);
+
+    private bool _isImmersiveCursorHidden;
+
+    private void SetImmersiveCursorHidden(bool hidden)
+    {
+        if (_isImmersiveCursorHidden == hidden)
+            return;
+        _isImmersiveCursorHidden = hidden;
+        Mouse.OverrideCursor = hidden ? Cursors.None : null;
+        if (ImmersiveLyricsLayer != null)
+        {
+            ImmersiveLyricsLayer.ForceCursor = hidden;
+            ImmersiveLyricsLayer.Cursor = hidden ? Cursors.None : null;
+        }
+        if (hidden)
+            SetCursor(IntPtr.Zero);
+        else
+            Mouse.UpdateCursor();
+    }
+
     private void ImmersiveLyricsLayer_MouseMove(object sender, MouseEventArgs e)
     {
         if (!_isLyricsViewOpen) return;
@@ -6170,6 +8737,8 @@ public partial class MainWindow : Window
             return;
         _lastMousePos = pos;
 
+        if (_isImmersiveCursorHidden)
+            SetImmersiveCursorHidden(false);
         if (_isImmersiveIdle)
             SetImmersiveIdleState(false);
 
@@ -6179,7 +8748,9 @@ public partial class MainWindow : Window
 
     private void ImmersiveLyricsLayer_MouseLeave(object sender, MouseEventArgs e)
     {
-        if (_isLyricsViewOpen && !_isDraggingSlider)
+        if (_isImmersiveCursorHidden)
+            SetImmersiveCursorHidden(false);
+        if (_isLyricsViewOpen && !_isDraggingSlider && ShouldAutoHideImmersiveControlsNow)
         {
             _idleHideTimer.Stop();
             _idleHideTimer.Start();
@@ -6198,13 +8769,28 @@ public partial class MainWindow : Window
         ImmersiveTopBar.BeginAnimation(OpacityProperty, new DoubleAnimation(idle ? 0.0 : 1.0, dur) { EasingFunction = ease });
         ImmersiveTopBar.IsHitTestVisible = !idle;
 
-        ImmersiveControlsPanel.BeginAnimation(OpacityProperty, new DoubleAnimation(idle ? 0.0 : 1.0, dur) { EasingFunction = ease });
-        ImmersiveControlsPanel.IsHitTestVisible = !idle;
+        // 仅隐去进度条、切歌/暂停按钮与音量条；歌名、歌手、专辑信息常驻保留并随封面一起柔和居中
+        ImmersiveTransportPanel.BeginAnimation(OpacityProperty, new DoubleAnimation(idle ? 0.0 : 1.0, dur) { EasingFunction = ease });
+        ImmersiveTransportPanel.IsHitTestVisible = !idle;
 
-        // Smoothly center the album artwork slightly downward when controls fade away
-        var coverYAnim = new DoubleAnimation(idle ? 54.0 : 0.0, TimeSpan.FromMilliseconds(idle ? 600 : 320)) { EasingFunction = ease };
+        // 鼠标指针与控制台同步隐去/恢复（仅影响当前窗口，看视频同款体验）
+        if (idle)
+        {
+            if (_isLyricsViewOpen && IsActive)
+                SetImmersiveCursorHidden(true);
+        }
+        else
+        {
+            SetImmersiveCursorHidden(false);
+        }
+
+        var slideDur = TimeSpan.FromMilliseconds(idle ? 600 : 320);
+        var coverYAnim = new DoubleAnimation(idle ? 44.0 : 0.0, slideDur) { EasingFunction = ease };
+        // 控制台隐去后，歌名/歌手/专辑相对封面再多柔和下移 14px，拉开更舒展的画廊留白
+        var infoYAnim = new DoubleAnimation(idle ? 58.0 : 0.0, slideDur) { EasingFunction = ease };
         BigCoverTranslate.BeginAnimation(TranslateTransform.YProperty, coverYAnim);
         BigCoverAuraTranslate.BeginAnimation(TranslateTransform.YProperty, coverYAnim);
+        ImmersiveTrackInfoTranslate.BeginAnimation(TranslateTransform.YProperty, infoYAnim);
     }
 
     private void OnTrackFinished(TrackItem track, int playedSeconds) => _ = ReportListening(track, playedSeconds);
@@ -6229,33 +8815,57 @@ public partial class MainWindow : Window
         return position.TotalSeconds >= 15 ? ReportListening(track, (int)position.TotalSeconds) : null;
     }
 
+    private void OnSessionEnding(object sender, SessionEndingCancelEventArgs e) => _isReallyExiting = true;
+
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (!_settings.CloseToTray || !IsVisible) return;
+        if (_isReallyExiting || !_settings.CloseToTray || !IsVisible || _trayIcon == null) return;
         e.Cancel = true;
-        // WPF 不允许在 Closing 事件内隐藏窗口，等本次关闭取消后再收进托盘。
+        // WPF cannot hide a window inside Closing. Hide only after this close has been cancelled.
         Dispatcher.InvokeAsync(HideToTray);
     }
 
     private void Window_Closed(object? sender, EventArgs e)
     {
+        _isReallyExiting = true;
+        if (Application.Current != null) Application.Current.SessionEnding -= OnSessionEnding;
         CancelLibraryRequest();
         _cloudUpload?.Cancel();
         _loginTcs?.TrySetResult(false);
-        _loginCts?.Cancel();
-        if (_trayIcon != null)
-        {
-            var icon = _trayIcon.Icon;
-            var menu = _trayIcon.ContextMenuStrip;
-            _trayIcon.Dispose();
-            menu?.Dispose();
-            icon?.Dispose();
-        }
+        _trayIcon?.Dispose();
+        _trayIcon = null;
+        _globalHotkeys?.Dispose();
+        _globalHotkeys = null;
+        _smtc?.Dispose();
+        _smtc = null;
 
         try { ReportCurrentTrackDurationIfNeeded()?.Wait(TimeSpan.FromMilliseconds(800)); } catch { }
 
+        try
+        {
+            _volumeSaveTimer?.Stop();
+            _settings.Volume = Math.Clamp(_player.Volume, 0.0, 1.0);
+            _settings.IsMuted = _player.IsMuted;
+            SaveLastPlaybackState(saveToDisk: false);
+            AppSettingsService.Save(_settings);
+            if (_player.Queue.Count > 0)
+            {
+                long activeId = _player.CurrentTrack?.Id ?? _pendingResumeTrack?.Id ?? _player.Queue[0].Id;
+                AppSettingsService.SaveLastQueue(_queueSourceName, _player.Queue, activeId);
+            }
+        }
+        catch { }
+
         try { SaveStartupCache(); } catch { }
 
+        _api.SessionChanged -= OnNeteaseSessionChanged;
+        _reconnectCts?.Cancel();
+        _reconnectCts?.Dispose();
+        _chorusCts?.Cancel();
+        _chorusCts?.Dispose();
+        _qualityChangeCts?.Cancel();
+        _loginCts?.Cancel();
+        _audioPrefetchCts?.Cancel();
         _playTrackCts?.Cancel();
         _playTrackCts?.Dispose();
         _filterCts?.Cancel();
@@ -6264,11 +8874,15 @@ public partial class MainWindow : Window
         _idleTrimTimer.Stop();
         _fullscreenWatchTimer.Stop();
         _idleHideTimer.Stop();
+        _whatsNewCountdownTimer?.Stop();
+        _suggestCts?.Cancel();
+        _toastCts?.Cancel();
         try { _desktopLyricsWindow?.Close(); } catch { }
         _desktopLyricsWindow = null;
         StopSmoothScroll();
         StopCoverRhythm();
         _peakMeter.Dispose();
+        _taskbarPreview.Dispose();
         _player.Dispose();
         _api.Dispose();
         _imageCache.Dispose();
@@ -6315,27 +8929,260 @@ public partial class MainWindow : Window
     private System.Windows.Media.Imaging.BitmapSource? _lastSoftMeshBitmap;
 
     /// <summary>
-    /// 在后台线程把专辑封面预模糊为一张 40x40 冻结位图（仅 6KB 内存，耗时 <0.4ms）。
-    /// 渲染时交给 GPU 双线性放大即可得到丝滑高斯流光，彻底消除全屏 BlurEffect 的掉帧与显存暴涨。
+    /// 根据所选背景风格生成低开销预模糊纹理：
+    /// - "CinematicCover"（电影焦外）：截取封面视觉中心 78%，320x320 2 遍 r=3 电影镜头浅景深柔焦 + 影院暗房压光，清晰保留封面主体氛围；
+    /// - "BlurredCover"（封面高斯）：截取封面视觉中心 72%，128x128 3 遍 r=9 深度柔化 + 深丝绒色调映射；
+    /// - "FluidGlow"（流光渐变）：初版 v1.0.0 经典 64x64 2 遍 r=2 液态流光网格（配合双层放大旋转 + 4 团色斑）。
     /// </summary>
-    private static System.Windows.Media.Imaging.BitmapSource? CreateSoftMeshBitmap(System.Windows.Media.Imaging.BitmapSource source)
+    private static System.Windows.Media.Imaging.BitmapSource? CreateSoftMeshBitmap(System.Windows.Media.Imaging.BitmapSource source, string style)
     {
         try
         {
-            // 64x64 冻结位图仅占 ~16KB 内存，保留封面的真实色块与层次感，配合两次 radius=2 模糊呈现出柔和液态流光
-            const int size = 64;
-            var scaled = new System.Windows.Media.Imaging.TransformedBitmap(source, new ScaleTransform(
-                (double)size / Math.Max(1, source.PixelWidth),
-                (double)size / Math.Max(1, source.PixelHeight)));
+            if (style == "FluidGlow")
+            {
+                // 还原 v1.0.0 初版经典液态流光网格：64x64 两次 radius=2 柔和模糊（配合双层放大旋转 + 4 团色斑）
+                const int fluidSize = 64;
+                var fluidScaled = new System.Windows.Media.Imaging.TransformedBitmap(source, new ScaleTransform(
+                    (double)fluidSize / Math.Max(1, source.PixelWidth),
+                    (double)fluidSize / Math.Max(1, source.PixelHeight)));
+                var fluidFmt = new System.Windows.Media.Imaging.FormatConvertedBitmap(fluidScaled, PixelFormats.Bgra32, null, 0);
+                int fluidStride = fluidSize * 4;
+                var fluidBuf = new byte[fluidSize * fluidStride];
+                var fluidTmp = new byte[fluidSize * fluidStride];
+                fluidFmt.CopyPixels(fluidBuf, fluidStride, 0);
+
+                const int fr = 2;
+                const int fdiv = fr * 2 + 1;
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    for (int y = 0; y < fluidSize; y++)
+                    {
+                        int row = y * fluidStride;
+                        for (int x = 0; x < fluidSize; x++)
+                        {
+                            int b = 0, g = 0, rr = 0;
+                            for (int k = -fr; k <= fr; k++)
+                            {
+                                int sx = Math.Clamp(x + k, 0, fluidSize - 1) * 4;
+                                b += fluidBuf[row + sx];
+                                g += fluidBuf[row + sx + 1];
+                                rr += fluidBuf[row + sx + 2];
+                            }
+                            int dst = row + x * 4;
+                            fluidTmp[dst] = (byte)(b / fdiv);
+                            fluidTmp[dst + 1] = (byte)(g / fdiv);
+                            fluidTmp[dst + 2] = (byte)(rr / fdiv);
+                            fluidTmp[dst + 3] = 255;
+                        }
+                    }
+                    for (int x = 0; x < fluidSize; x++)
+                    {
+                        int col = x * 4;
+                        for (int y = 0; y < fluidSize; y++)
+                        {
+                            int b = 0, g = 0, rr = 0;
+                            for (int k = -fr; k <= fr; k++)
+                            {
+                                int sy = Math.Clamp(y + k, 0, fluidSize - 1) * fluidStride + col;
+                                b += fluidTmp[sy];
+                                g += fluidTmp[sy + 1];
+                                rr += fluidTmp[sy + 2];
+                            }
+                            int dst = y * fluidStride + col;
+                            fluidBuf[dst] = (byte)(b / fdiv);
+                            fluidBuf[dst + 1] = (byte)(g / fdiv);
+                            fluidBuf[dst + 2] = (byte)(rr / fdiv);
+                            fluidBuf[dst + 3] = 255;
+                        }
+                    }
+                }
+
+                var fluidWb = System.Windows.Media.Imaging.BitmapSource.Create(fluidSize, fluidSize, 96, 96, PixelFormats.Bgra32, null, fluidBuf, fluidStride);
+                fluidWb.Freeze();
+                return fluidWb;
+            }
+
+            if (style == "CinematicCover")
+            {
+                // Apple Music 高饱和流光氛围背景（全封面适配、0% 全屏着色器开销、100% 不透明单层渲染）：
+                // 1) 在 160x160 上做 3 遍 r=12 重度滑动窗口高斯模糊（等效 1080p/2K 下 Radius ≈ 100），彻底化开一切文字与轮廓成流动色块光晕；
+                // 2) 提纯色彩饱和度 1.42x，避免重度模糊后画面发灰发脏；
+                // 3) 统计封面平均亮度，动态加深暗色遮罩（深/中封面 ~26%~34%，高亮度/白底封面自动加深到 48%~55%）+ 微暗角；
+                // 4) 输出纯净 512x512 光晕底图（绝不在低清底图里写入噪点，防色带由上方 1:1 原像素平铺的 LyricsDitherLayer 负责）。
+                const int blurSize = 160;
+                var bScaled = new System.Windows.Media.Imaging.TransformedBitmap(source, new ScaleTransform(
+                    (double)blurSize / Math.Max(1, source.PixelWidth),
+                    (double)blurSize / Math.Max(1, source.PixelHeight)));
+                var bFmt = new System.Windows.Media.Imaging.FormatConvertedBitmap(bScaled, PixelFormats.Bgra32, null, 0);
+                int bStride = blurSize * 4;
+                var bBuf = new byte[blurSize * bStride];
+                var bTmp = new byte[blurSize * bStride];
+                bFmt.CopyPixels(bBuf, bStride, 0);
+
+                const int br = 12;
+                const int bdiv = br * 2 + 1;
+                for (int pass = 0; pass < 3; pass++)
+                {
+                    for (int y = 0; y < blurSize; y++)
+                    {
+                        int row = y * bStride;
+                        int b = 0, g = 0, rr = 0;
+                        for (int k = -br; k <= br; k++)
+                        {
+                            int sx = Math.Clamp(k, 0, blurSize - 1) * 4;
+                            b += bBuf[row + sx];
+                            g += bBuf[row + sx + 1];
+                            rr += bBuf[row + sx + 2];
+                        }
+                        for (int x = 0; x < blurSize; x++)
+                        {
+                            int dst = row + x * 4;
+                            bTmp[dst] = (byte)(b / bdiv);
+                            bTmp[dst + 1] = (byte)(g / bdiv);
+                            bTmp[dst + 2] = (byte)(rr / bdiv);
+                            bTmp[dst + 3] = 255;
+
+                            int remX = Math.Clamp(x - br, 0, blurSize - 1) * 4;
+                            int addX = Math.Clamp(x + br + 1, 0, blurSize - 1) * 4;
+                            b += bBuf[row + addX] - bBuf[row + remX];
+                            g += bBuf[row + addX + 1] - bBuf[row + remX + 1];
+                            rr += bBuf[row + addX + 2] - bBuf[row + remX + 2];
+                        }
+                    }
+                    for (int x = 0; x < blurSize; x++)
+                    {
+                        int col = x * 4;
+                        int b = 0, g = 0, rr = 0;
+                        for (int k = -br; k <= br; k++)
+                        {
+                            int sy = Math.Clamp(k, 0, blurSize - 1) * bStride + col;
+                            b += bTmp[sy];
+                            g += bTmp[sy + 1];
+                            rr += bTmp[sy + 2];
+                        }
+                        for (int y = 0; y < blurSize; y++)
+                        {
+                            int dst = y * bStride + col;
+                            bBuf[dst] = (byte)(b / bdiv);
+                            bBuf[dst + 1] = (byte)(g / bdiv);
+                            bBuf[dst + 2] = (byte)(rr / bdiv);
+                            bBuf[dst + 3] = 255;
+
+                            int remY = Math.Clamp(y - br, 0, blurSize - 1) * bStride + col;
+                            int addY = Math.Clamp(y + br + 1, 0, blurSize - 1) * bStride + col;
+                            b += bTmp[addY] - bTmp[remY];
+                            g += bTmp[addY + 1] - bTmp[remY + 1];
+                            rr += bTmp[addY + 2] - bTmp[remY + 2];
+                        }
+                    }
+                }
+
+                // 统计柔化后封面平均亮度，动态决定暗色遮罩深度（深色 ~24%，高亮度/白底自动压到 48%~55%）
+                double lumSum = 0.0;
+                int lumCount = 0;
+                for (int i = 0; i < bBuf.Length; i += 16)
+                {
+                    lumSum += (0.299 * bBuf[i + 2] + 0.587 * bBuf[i + 1] + 0.114 * bBuf[i]) / 255.0;
+                    lumCount++;
+                }
+                double avgLum = lumCount > 0 ? lumSum / lumCount : 0.4;
+                double darkScrimAlpha = Math.Clamp(0.22 + avgLum * 0.36, 0.22, 0.55);
+                double keepFactor = 1.0 - darkScrimAlpha;
+
+                // 双线性插值输出纯净 512x512 光晕底图（1.42x 提饱和 + 微暗角，不含任何放大颗粒噪点）
+                const int outSize = 512;
+                int outStride = outSize * 4;
+                var outBuf = new byte[outSize * outStride];
+                const double scale = (blurSize - 1) / (double)(outSize - 1);
+                const double baseR = 6.0, baseG = 7.0, baseB = 12.0;
+
+                for (int y = 0; y < outSize; y++)
+                {
+                    double sy = y * scale;
+                    int y0 = (int)sy;
+                    int y1 = Math.Min(blurSize - 1, y0 + 1);
+                    double fy = sy - y0;
+                    double v = y / (double)(outSize - 1);
+                    double dy = (v - 0.5) * 1.38;
+                    int row0 = y0 * bStride;
+                    int row1 = y1 * bStride;
+                    int outRow = y * outStride;
+
+                    for (int x = 0; x < outSize; x++)
+                    {
+                        double sx = x * scale;
+                        int x0 = (int)sx;
+                        int x1 = Math.Min(blurSize - 1, x0 + 1);
+                        double fx = sx - x0;
+
+                        int i00 = row0 + x0 * 4;
+                        int i10 = row0 + x1 * 4;
+                        int i01 = row1 + x0 * 4;
+                        int i11 = row1 + x1 * 4;
+
+                        double w00 = (1.0 - fx) * (1.0 - fy);
+                        double w10 = fx * (1.0 - fy);
+                        double w01 = (1.0 - fx) * fy;
+                        double w11 = fx * fy;
+
+                        double b = (bBuf[i00] * w00 + bBuf[i10] * w10 + bBuf[i01] * w01 + bBuf[i11] * w11) / 255.0;
+                        double g = (bBuf[i00 + 1] * w00 + bBuf[i10 + 1] * w10 + bBuf[i01 + 1] * w01 + bBuf[i11 + 1] * w11) / 255.0;
+                        double red = (bBuf[i00 + 2] * w00 + bBuf[i10 + 2] * w10 + bBuf[i01 + 2] * w01 + bBuf[i11 + 2] * w11) / 255.0;
+
+                        // 轻度暗部提对比 + 1.42x 高饱和提纯（Apple Music 宝石级透亮色泽）
+                        b = Math.Pow(Math.Clamp(b, 0.0, 1.0), 1.15);
+                        g = Math.Pow(Math.Clamp(g, 0.0, 1.0), 1.15);
+                        red = Math.Pow(Math.Clamp(red, 0.0, 1.0), 1.15);
+
+                        double lum = 0.299 * red + 0.587 * g + 0.114 * b;
+                        const double sat = 1.42;
+                        red = Math.Clamp(lum + (red - lum) * sat, 0.0, 1.0);
+                        g = Math.Clamp(lum + (g - lum) * sat, 0.0, 1.0);
+                        b = Math.Clamp(lum + (b - lum) * sat, 0.0, 1.0);
+
+                        // 微暗角 + 动态压暗遮罩（纯净平滑过渡，不在此低清纹理里写入噪点）
+                        double u = x / (double)(outSize - 1);
+                        double dx = (u - 0.5) * 1.38;
+                        double r2 = Math.Clamp(dx * dx + dy * dy, 0.0, 1.0);
+                        double vig = (1.0 - 0.26 * r2) * keepFactor;
+
+                        int di = outRow + x * 4;
+                        outBuf[di] = (byte)Math.Clamp(baseB + (b * 255.0 - baseB) * vig, 0, 255);
+                        outBuf[di + 1] = (byte)Math.Clamp(baseG + (g * 255.0 - baseG) * vig, 0, 255);
+                        outBuf[di + 2] = (byte)Math.Clamp(baseR + (red * 255.0 - baseR) * vig, 0, 255);
+                        outBuf[di + 3] = 255;
+                    }
+                }
+
+                var cWb = System.Windows.Media.Imaging.BitmapSource.Create(outSize, outSize, 96, 96, PixelFormats.Bgra32, null, outBuf, outStride);
+                cWb.Freeze();
+                return cWb;
+            }
+
+            int srcW = Math.Max(1, source.PixelWidth);
+            int srcH = Math.Max(1, source.PixelHeight);
+
+            // 1. 截取专辑封面视觉中心（中央 72% 正方形区域，保留完整主体构图同时避开边缘黑/白框）
+            int minSide = Math.Min(srcW, srcH);
+            int cropSide = Math.Max(1, (int)Math.Round(minSide * 0.72));
+            int cropX = Math.Clamp((srcW - cropSide) / 2, 0, Math.Max(0, srcW - cropSide));
+            int cropY = Math.Clamp((srcH - cropSide) / 2, 0, Math.Max(0, srcH - cropSide));
+            var cropped = new System.Windows.Media.Imaging.CroppedBitmap(source, new Int32Rect(cropX, cropY, cropSide, cropSide));
+
+            // 2. 缩放到 128x128 做 3 遍 radius=9 深柔化高斯模糊（彻底化开人像/杂物轮廓成纯粹色域，配合深丝绒蒙版高级通透）
+            const int size = 128;
+            var scaled = new System.Windows.Media.Imaging.TransformedBitmap(cropped, new ScaleTransform(
+                (double)size / Math.Max(1, cropped.PixelWidth),
+                (double)size / Math.Max(1, cropped.PixelHeight)));
             var fmt = new System.Windows.Media.Imaging.FormatConvertedBitmap(scaled, PixelFormats.Bgra32, null, 0);
             int stride = size * 4;
             var buf = new byte[size * stride];
             var tmp = new byte[size * stride];
             fmt.CopyPixels(buf, stride, 0);
 
-            const int r = 2;
+            const int r = 9;
             const int div = r * 2 + 1;
-            for (int pass = 0; pass < 2; pass++)
+            for (int pass = 0; pass < 3; pass++)
             {
                 // Horizontal pass
                 for (int y = 0; y < size; y++)
@@ -6381,22 +9228,29 @@ public partial class MainWindow : Window
                 }
             }
 
-            // 适度提饱和度并柔化过亮区域，让不同封面色彩情绪更鲜明同时保证白色歌词清晰可读
+            // 暗房色调映射：提纯色彩饱和度（1.55x）并压实灰白雾感（gamma 1.35），即使浅灰/纯白封面也能呈现深邃通透的暗调氛围
             for (int i = 0; i < buf.Length; i += 4)
             {
-                double b = buf[i];
-                double g = buf[i + 1];
-                double rr = buf[i + 2];
+                double b = buf[i] / 255.0;
+                double g = buf[i + 1] / 255.0;
+                double rr = buf[i + 2] / 255.0;
+
+                // Gamma 压暗中间灰雾，让暗部更沉稳、高光不发白发脏
+                rr = Math.Pow(Math.Clamp(rr, 0, 1), 1.35);
+                g = Math.Pow(Math.Clamp(g, 0, 1), 1.35);
+                b = Math.Pow(Math.Clamp(b, 0, 1), 1.35);
+
                 double lum = 0.299 * rr + 0.587 * g + 0.114 * b;
-                const double sat = 1.24;
+                const double sat = 1.55;
                 rr = lum + (rr - lum) * sat;
                 g = lum + (g - lum) * sat;
                 b = lum + (b - lum) * sat;
-                // 压低极亮高光（如纯白封面），避免白色歌词对比度下降
-                double scale = lum > 170 ? (170.0 / lum) * 0.92 : 0.88;
-                buf[i] = (byte)Math.Clamp(b * scale, 10, 225);
-                buf[i + 1] = (byte)Math.Clamp(g * scale, 10, 225);
-                buf[i + 2] = (byte)Math.Clamp(rr * scale, 10, 225);
+
+                // 限制最高亮度避免浅色封面发灰发白
+                double cap = lum > 0.52 ? (0.52 / lum) : 1.0;
+                buf[i] = (byte)Math.Clamp(b * cap * 235.0, 8, 210);
+                buf[i + 1] = (byte)Math.Clamp(g * cap * 235.0, 8, 210);
+                buf[i + 2] = (byte)Math.Clamp(rr * cap * 235.0, 8, 210);
             }
 
             var wb = System.Windows.Media.Imaging.BitmapSource.Create(size, size, 96, 96, PixelFormats.Bgra32, null, buf, stride);
@@ -6411,15 +9265,18 @@ public partial class MainWindow : Window
 
     private void StartCoverRhythm()
     {
-        if (_settings.UltraLowMemoryMode || !_settings.EnableAmbientMotion)
+        if (_settings.UltraLowMemoryMode || (!_settings.EnableAmbientMotion && !_settings.EnableCoverRhythm && !_settings.EnableLyricsVisualizer))
         {
             ResetCoverRhythmVisuals();
             return;
         }
 
-        if (LyricsMeshImage1.Source == null && _lastSoftMeshBitmap != null)
+        if (LyricsMeshPrevImage.Source == null && _lastSoftMeshBitmap != null)
         {
+            LyricsMeshPrevImage.Source = _lastSoftMeshBitmap;
+            LyricsMeshPrevImage.Opacity = 1.0;
             LyricsMeshImage1.Source = _lastSoftMeshBitmap;
+            LyricsMeshImage1.Opacity = 0.0;
             LyricsMeshImage2.Source = _lastSoftMeshBitmap;
         }
 
@@ -6458,34 +9315,65 @@ public partial class MainWindow : Window
             BigCoverAuraScale.ScaleX = 1.0;
             BigCoverAuraScale.ScaleY = 1.0;
         }
+        ResetLyricsVisualizerBars();
         if (BigCoverAura != null)
             BigCoverAura.Opacity = 0.24;
         if (BigCoverSheen != null)
             BigCoverSheen.Opacity = 0.08;
         if (BigCoverSheenTranslate != null)
             BigCoverSheenTranslate.X = 0;
-        if (LyricsMeshLayer != null)
-            LyricsMeshLayer.Opacity = 0.74;
-        if (AmbientBlobsLayer != null)
-            AmbientBlobsLayer.Opacity = 0.62;
+        string style = NormalizedLyricsBgStyle;
+        bool isFluid = style == "FluidGlow";
+        bool isCinematic = style == "CinematicCover";
+        if (LyricsMeshPrevImage != null)
+            LyricsMeshPrevImage.Opacity = isFluid ? 0.72 : (isCinematic ? 1.0 : 0.94);
+        if (Mesh1Scale != null)
+        {
+            double s1 = isFluid ? 1.85 : (isCinematic ? 1.10 : 1.16);
+            Mesh1Scale.ScaleX = s1;
+            Mesh1Scale.ScaleY = s1;
+        }
+        if (Mesh1Rotate != null) Mesh1Rotate.Angle = 0;
+        if (Mesh1Translate != null) { Mesh1Translate.X = 0; Mesh1Translate.Y = 0; }
+        if (Mesh2Scale != null)
+        {
+            double s2 = isFluid ? 2.15 : 1.16;
+            Mesh2Scale.ScaleX = s2;
+            Mesh2Scale.ScaleY = s2;
+        }
+        if (Mesh2Rotate != null) Mesh2Rotate.Angle = isFluid ? 120 : 0;
         if (Blob1Scale != null) { Blob1Scale.ScaleX = 1.0; Blob1Scale.ScaleY = 1.0; }
         if (Blob2Scale != null) { Blob2Scale.ScaleX = 1.0; Blob2Scale.ScaleY = 1.0; }
         if (Blob3Scale != null) { Blob3Scale.ScaleX = 1.0; Blob3Scale.ScaleY = 1.0; }
         if (Blob4Scale != null) { Blob4Scale.ScaleX = 1.0; Blob4Scale.ScaleY = 1.0; }
     }
 
+    private double _ambientAccumDt;
+
     private void OnCoverRhythmRendering(object? sender, EventArgs e)
     {
-        if (!_isLyricsViewOpen || WindowState == WindowState.Minimized || _isInLowPowerBackground || _settings.UltraLowMemoryMode || !_settings.EnableAmbientMotion)
+        if (!_isLyricsViewOpen || WindowState == WindowState.Minimized || _isInLowPowerBackground || _settings.UltraLowMemoryMode
+            || (!_settings.EnableAmbientMotion && !_settings.EnableCoverRhythm && !_settings.EnableLyricsVisualizer))
         {
             StopCoverRhythm();
             return;
         }
 
         long now = Stopwatch.GetTimestamp();
+        if (now < _coverFocusAnimUntilTicks || now < _lyricScrollAnimUntilTicks)
+            return;
+        // 正在手动滚轮滑动歌词时，暂缓背景/海浪/封面每帧更新，避免抢占 WPF 唯一合成线程导致滚歌词掉帧
+        if (LyricsScrollViewer != null && _globalSmoothScrolls.ContainsKey(LyricsScrollViewer))
+            return;
         double rawDt = (now - _lastBeatTicks) / (double)Stopwatch.Frequency;
-        // 封面律动与慢速呼吸最高 36Hz 采样即可极其丝滑，避免 144Hz 反复调 CoreAudio GetPeak 拉高 CPU
-        double minFrameInterval = 1.0 / Math.Clamp(_settings.TargetFps, 30, 36);
+        // 背景流光、封面律动与海浪频谱随刷新率档位优雅缩放（30Hz 省电 / 60Hz 均衡 / 垂直同步与高刷平滑 60Hz）
+        double maxRhythmHz = _settings.TargetFps switch
+        {
+            30 => 24.0,
+            60 => 40.0,
+            _ => 48.0
+        };
+        double minFrameInterval = 1.0 / maxRhythmHz;
         if (rawDt < minFrameInterval * 0.85)
             return;
         double dt = Math.Clamp(rawDt, 0.001, 0.05);
@@ -6500,15 +9388,20 @@ public partial class MainWindow : Window
 
         double targetEnergy = 0.0;
         double targetPunch = 0.0;
+        bool isAudible = _player.IsPlaying && !_player.IsMuted && _player.Volume > 0.005;
 
-        if (_player.IsPlaying)
+        bool hasFftFrame = false;
+        if (isAudible)
         {
             _rhythmPhase += dt;
-            float peak = _peakMeter.GetPeak();
-            if (peak >= 0f)
+            // 直接使用 BASS 进程内 FFT 能量（0 跨进程 COM RPC，彻底消除 WASAPI AudioMeter 偶发阻塞 UI 线程）
+            hasFftFrame = _player.TryGetSpectrum(_vizFftBuffer);
+            if (hasFftFrame)
             {
-                // 实时音频能量跟随：快速捕捉鼓点/人声峰值，平滑回落
-                double level = Math.Pow(Math.Clamp(peak, 0f, 1f), 0.85);
+                double sum = 0.0;
+                for (int b = 1; b <= 24; b++)
+                    sum += _vizFftBuffer[b];
+                double level = Math.Pow(Math.Clamp((sum / 24.0) * 6.5, 0.0, 1.0), 0.78);
                 _beatEnergyAvg += (level - _beatEnergyAvg) * (1.0 - Math.Exp(-3.2 * dt));
                 double transient = Math.Max(0.0, level - _beatEnergyAvg * 0.92);
                 targetEnergy = level;
@@ -6516,7 +9409,6 @@ public partial class MainWindow : Window
             }
             else
             {
-                // 若系统音频接口不可用，退回柔和有机呼吸律动
                 targetEnergy = 0.25 + 0.18 * (0.5 + 0.5 * Math.Sin(_rhythmPhase * 2.4));
                 targetPunch = 0.12 * Math.Pow(0.5 + 0.5 * Math.Sin(_rhythmPhase * 4.2), 3);
             }
@@ -6529,52 +9421,235 @@ public partial class MainWindow : Window
         double punchRate = targetPunch > _beatPunch ? 22.0 : 7.5;
         _beatPunch += (targetPunch - _beatPunch) * (1.0 - Math.Exp(-punchRate * dt));
 
-        // 柔和呼吸 + 节拍脉冲：Apple Music 克制而有生命力的封面律动
-        double breath = _player.IsPlaying ? 0.0045 * Math.Sin(_rhythmPhase * 1.9) : 0.0;
-        double coverScale = 1.0 + breath + _beatEnvelope * 0.018 + _beatPunch * 0.022;
-        BigCoverBeatScale.ScaleX = coverScale;
-        BigCoverBeatScale.ScaleY = coverScale;
+        if (_settings.EnableCoverRhythm)
+        {
+            // 柔和呼吸 + 节拍脉冲：静音时平滑回归静止，取消静音即刻恢复律动
+            double breath = isAudible ? 0.0045 * Math.Sin(_rhythmPhase * 1.9) : 0.0;
+            double coverScale = 1.0 + breath + _beatEnvelope * 0.018 + _beatPunch * 0.022;
+            BigCoverBeatScale.ScaleX = coverScale;
+            BigCoverBeatScale.ScaleY = coverScale;
 
-        // 极轻微的律动浮摆（±0.42°），增加立体呼吸感而不眩晕
-        double tilt = _player.IsPlaying
-            ? Math.Sin(_rhythmPhase * 1.35) * (0.22 + _beatEnvelope * 0.24)
-            : 0.0;
-        BigCoverBeatRotate.Angle = tilt;
+            // 极轻微的律动浮摆（±0.42°），增加立体呼吸感而不眩晕
+            double tilt = isAudible
+                ? Math.Sin(_rhythmPhase * 1.35) * (0.22 + _beatEnvelope * 0.24)
+                : 0.0;
+            BigCoverBeatRotate.Angle = tilt;
 
-        // 封面背光光晕随鼓点扩散与提亮（独立于 BigCoverContainer 外部，不破坏封面 BitmapCache）
-        double auraScale = 0.98 + _beatEnvelope * 0.14 + _beatPunch * 0.12;
-        BigCoverAuraScale.ScaleX = auraScale;
-        BigCoverAuraScale.ScaleY = auraScale;
-        BigCoverAura.Opacity = Math.Clamp(0.20 + _beatEnvelope * 0.42 + _beatPunch * 0.26, 0.16, 0.86);
+            // 封面背光光晕随鼓点扩散与提亮（独立于 BigCoverContainer 外部，不破坏封面 BitmapCache）
+            double auraScale = 0.98 + _beatEnvelope * 0.14 + _beatPunch * 0.12;
+            BigCoverAuraScale.ScaleX = auraScale;
+            BigCoverAuraScale.ScaleY = auraScale;
+            BigCoverAura.Opacity = Math.Clamp(0.20 + _beatEnvelope * 0.42 + _beatPunch * 0.26, 0.16, 0.86);
+        }
 
-        // Apple Music 流光色块 & 模糊封面液态旋转背景（随音频能量加速流动、缩放、提亮）
-        double flowSpeed = _player.IsPlaying
-            ? (0.55 + _beatEnvelope * 1.65 + _beatPunch * 2.1)
-            : 0.12;
-        _fluidPhase += dt * flowSpeed;
+        if (_settings.EnableAmbientMotion)
+        {
+            // 动态背景漂移/旋流本身速度极缓，独立限频 30Hz 更新；配合 ImmersiveBackdropHost 0.35x 常驻 GPU 缓存，其余帧直接零重绘复用纹理
+            _ambientAccumDt += dt;
+            if (_ambientAccumDt >= (1.0 / 30.0))
+            {
+                double ambDt = _ambientAccumDt;
+                _ambientAccumDt = 0;
 
-        Mesh1Rotate.Angle = (_fluidPhase * 9.5) % 360.0;
-        Mesh2Rotate.Angle = (120.0 - _fluidPhase * 7.2) % 360.0;
-        double mesh1Scale = 1.82 + _beatEnvelope * 0.14 + _beatPunch * 0.10 + 0.05 * Math.Sin(_fluidPhase * 0.7);
-        double mesh2Scale = 2.12 + _beatEnvelope * 0.16 + 0.06 * Math.Cos(_fluidPhase * 0.55);
-        Mesh1Scale.ScaleX = mesh1Scale;
-        Mesh1Scale.ScaleY = mesh1Scale;
-        Mesh2Scale.ScaleX = mesh2Scale;
-        Mesh2Scale.ScaleY = mesh2Scale;
-        LyricsMeshLayer.Opacity = Math.Clamp(0.68 + _beatEnvelope * 0.16 + _beatPunch * 0.08, 0.64, 0.90);
+                double flowSpeed = _player.IsPlaying
+                    ? (0.35 + _beatEnvelope * 0.55)
+                    : 0.08;
+                _fluidPhase += ambDt * flowSpeed;
 
-        // 4 团动态流光色球随鼓点呼吸膨胀、交错游走（作为封面流光的补光层，避免盖住封面肌理）
-        double b1 = 0.96 + _beatEnvelope * 0.18 + _beatPunch * 0.14 + 0.05 * Math.Sin(_fluidPhase * 0.9);
-        double b2 = 0.96 + _beatEnvelope * 0.16 + _beatPunch * 0.10 + 0.05 * Math.Cos(_fluidPhase * 0.75);
-        double b3 = 0.95 + _beatEnvelope * 0.20 + _beatPunch * 0.16 + 0.06 * Math.Sin(_fluidPhase * 1.1 + 1.2);
-        double b4 = 0.92 + _beatEnvelope * 0.24 + _beatPunch * 0.20 + 0.07 * Math.Cos(_fluidPhase * 1.3 + 2.1);
-        Blob1Scale.ScaleX = b1; Blob1Scale.ScaleY = b1;
-        Blob2Scale.ScaleX = b2; Blob2Scale.ScaleY = b2;
-        Blob3Scale.ScaleX = b3; Blob3Scale.ScaleY = b3;
-        Blob4Scale.ScaleX = b4; Blob4Scale.ScaleY = b4;
-        Blob4Translate.X = Math.Sin(_fluidPhase * 0.85) * 190.0;
-        Blob4Translate.Y = Math.Cos(_fluidPhase * 0.65) * 130.0;
-        AmbientBlobsLayer.Opacity = Math.Clamp(0.54 + _beatEnvelope * 0.16 + _beatPunch * 0.08, 0.50, 0.76);
+                if (NormalizedLyricsBgStyle == "CinematicCover")
+                {
+                    // Apple Music 高饱和流光氛围：缓慢柔和呼吸 + 轻盈漂移，绝不露边
+                    double mesh1Scale = 1.10 + _beatEnvelope * 0.035 + 0.02 * Math.Sin(_fluidPhase * 0.55);
+                    Mesh1Scale.ScaleX = mesh1Scale;
+                    Mesh1Scale.ScaleY = mesh1Scale;
+                    Mesh1Rotate.Angle = 0;
+                    if (Mesh1Translate != null)
+                    {
+                        Mesh1Translate.X = Math.Sin(_fluidPhase * 0.38) * 18.0;
+                        Mesh1Translate.Y = Math.Cos(_fluidPhase * 0.32) * 14.0;
+                    }
+                    LyricsMeshPrevImage.Opacity = 1.0;
+                }
+                else
+                {
+                    // 主色弥散：4 团封面主色调柔焦云团随音乐轻柔呼吸漂移
+                    double b1 = 1.0 + _beatEnvelope * 0.14 + 0.06 * Math.Sin(_fluidPhase * 0.65);
+                    double b2 = 1.0 + _beatEnvelope * 0.12 + 0.06 * Math.Cos(_fluidPhase * 0.52);
+                    double b3 = 1.0 + _beatEnvelope * 0.10 + 0.05 * Math.Sin(_fluidPhase * 0.48 + 1.2);
+                    double b4 = 1.0 + _beatEnvelope * 0.12 + 0.05 * Math.Cos(_fluidPhase * 0.58 + 2.1);
+                    if (Blob1Scale != null) { Blob1Scale.ScaleX = b1; Blob1Scale.ScaleY = b1; }
+                    if (Blob2Scale != null) { Blob2Scale.ScaleX = b2; Blob2Scale.ScaleY = b2; }
+                    if (Blob3Scale != null) { Blob3Scale.ScaleX = b3; Blob3Scale.ScaleY = b3; }
+                    if (Blob4Scale != null) { Blob4Scale.ScaleX = b4; Blob4Scale.ScaleY = b4; }
+                }
+            }
+        }
+
+        if (_settings.EnableLyricsVisualizer)
+            UpdateLyricsVisualizerFrame(dt, hasFftFrame);
+    }
+
+    private const int WavePointCount = 28;
+    private const double WaveCanvasW = 360.0;
+    private const double WaveCanvasH = 54.0;
+    private double[]? _waveFrontLevels;
+    private double[]? _waveBackLevels;
+    private readonly float[] _vizFftBuffer = new float[128];
+    private double _wavePhase;
+    private PolyQuadraticBezierSegment? _waveBackBezier;
+    private LineSegment? _waveBackStartLine;
+    private LineSegment? _waveBackEndLine;
+    private PolyQuadraticBezierSegment? _waveFrontBezier;
+    private LineSegment? _waveFrontStartLine;
+    private LineSegment? _waveFrontEndLine;
+
+    private static (LineSegment startLine, PolyQuadraticBezierSegment bezier, LineSegment endLine) EnsureWaveGeometry(System.Windows.Shapes.Path? path)
+    {
+        var startLine = new LineSegment(new Point(0, WaveCanvasH), isStroked: false);
+        var pts = new PointCollection((WavePointCount - 1) * 2);
+        for (int i = 0; i < (WavePointCount - 1) * 2; i++)
+            pts.Add(new Point(0, WaveCanvasH));
+        var bezier = new PolyQuadraticBezierSegment(pts, isStroked: false);
+        var endLine = new LineSegment(new Point(WaveCanvasW, WaveCanvasH), isStroked: false);
+        var closeLine = new LineSegment(new Point(WaveCanvasW, WaveCanvasH), isStroked: false);
+
+        var fig = new PathFigure
+        {
+            StartPoint = new Point(0, WaveCanvasH),
+            IsFilled = true,
+            IsClosed = true
+        };
+        fig.Segments.Add(startLine);
+        fig.Segments.Add(bezier);
+        fig.Segments.Add(endLine);
+        fig.Segments.Add(closeLine);
+
+        var geom = new PathGeometry();
+        geom.Figures.Add(fig);
+        if (path != null)
+            path.Data = geom;
+        return (startLine, bezier, endLine);
+    }
+
+    private void InitLyricsVisualizerBars()
+    {
+        if (_waveFrontLevels != null)
+            return;
+
+        _waveFrontLevels = new double[WavePointCount];
+        _waveBackLevels = new double[WavePointCount];
+        (_waveBackStartLine, _waveBackBezier, _waveBackEndLine) = EnsureWaveGeometry(LyricsWaveBackPath);
+        (_waveFrontStartLine, _waveFrontBezier, _waveFrontEndLine) = EnsureWaveGeometry(LyricsWaveFrontPath);
+        ResetLyricsVisualizerBars();
+    }
+
+    private void ResetLyricsVisualizerBars()
+    {
+        if (_waveFrontLevels == null || _waveBackLevels == null) return;
+        for (int i = 0; i < WavePointCount; i++)
+        {
+            _waveFrontLevels[i] = 0.0;
+            _waveBackLevels[i] = 0.0;
+        }
+        UpdateWaveGeometryInPlace(_waveBackStartLine, _waveBackBezier, _waveBackEndLine, _waveBackLevels, baseHeight: 3.5);
+        UpdateWaveGeometryInPlace(_waveFrontStartLine, _waveFrontBezier, _waveFrontEndLine, _waveFrontLevels, baseHeight: 2.2);
+    }
+
+    private void UpdateLyricsVisualizerFrame(double dt, bool hasFft)
+    {
+        if (_waveFrontLevels == null || _waveBackLevels == null)
+            return;
+
+        _wavePhase += dt * (hasFft ? (1.35 + _beatEnvelope * 1.9) : 0.48);
+
+        // 更柔和的液态惯性阻尼（彻底消除瞬时跳变与抖动感）
+        double attack = 1.0 - Math.Exp(-6.8 * dt);
+        double decay = 1.0 - Math.Exp(-3.2 * dt);
+
+        // 先读取各节点目标高度（低中频驱动中央涌浪，高频驱动两侧微波，左右边缘正弦平滑收束）
+        for (int i = 0; i < WavePointCount; i++)
+        {
+            double t = (double)i / (WavePointCount - 1); // 0..1
+            double window = Math.Sin(Math.PI * t);       // 两端柔和归零，中间饱满
+            window = Math.Pow(window, 0.78);
+
+            double targetFront = 0.0;
+            double targetBack = 0.0;
+
+            if (hasFft)
+            {
+                // 对称频谱均值采样（用均值代替尖峰最大值，波形如丝绸般顺滑）
+                double distFromCenter = Math.Abs(t * 2.0 - 1.0);
+                int bin0 = Math.Clamp((int)(1 + Math.Pow(distFromCenter, 1.45) * 44), 1, 116);
+                int bin1 = Math.Clamp(bin0 + 3, bin0, 122);
+                double sum = 0.0;
+                for (int b = bin0; b <= bin1; b++)
+                    sum += _vizFftBuffer[b];
+                double mag = sum / (bin1 - bin0 + 1);
+
+                double energy = Math.Sqrt(Math.Clamp(mag * (2.6 + distFromCenter * 1.5), 0.0, 1.0));
+                double swellFront = 0.58 + 0.42 * Math.Sin(_wavePhase * 1.25 + t * Math.PI * 2.8);
+                double swellBack = 0.58 + 0.42 * Math.Cos(_wavePhase * 0.92 - t * Math.PI * 2.2 + 0.8);
+
+                targetFront = (4.0 + energy * 26.0 * swellFront) * window;
+                targetBack = (5.5 + energy * 33.0 * swellBack) * window;
+            }
+            else
+            {
+                // 暂停/静音时保持极轻柔连绵的丝滑微潮
+                targetFront = (1.8 + 1.4 * Math.Sin(_wavePhase + t * Math.PI * 2.2)) * window;
+                targetBack = (2.6 + 1.8 * Math.Cos(_wavePhase * 0.78 - t * Math.PI * 1.8)) * window;
+            }
+
+            double prevF = _waveFrontLevels[i];
+            _waveFrontLevels[i] = prevF + (targetFront - prevF) * (targetFront > prevF ? attack : decay);
+
+            double prevB = _waveBackLevels[i];
+            _waveBackLevels[i] = prevB + (targetBack - prevB) * (targetBack > prevB ? attack * 0.75 : decay * 0.75);
+        }
+
+        // 3 遍空间高斯平滑（[1,2,1]/4），让整条海浪曲线达到液态丝绸级顺滑，绝无折角
+        for (int pass = 0; pass < 3; pass++)
+        {
+            for (int i = 1; i < WavePointCount - 1; i++)
+            {
+                _waveFrontLevels[i] = (_waveFrontLevels[i - 1] + _waveFrontLevels[i] * 2.0 + _waveFrontLevels[i + 1]) * 0.25;
+                _waveBackLevels[i] = (_waveBackLevels[i - 1] + _waveBackLevels[i] * 2.0 + _waveBackLevels[i + 1]) * 0.25;
+            }
+        }
+
+        UpdateWaveGeometryInPlace(_waveBackStartLine, _waveBackBezier, _waveBackEndLine, _waveBackLevels, baseHeight: 4.5);
+        UpdateWaveGeometryInPlace(_waveFrontStartLine, _waveFrontBezier, _waveFrontEndLine, _waveFrontLevels, baseHeight: 2.8);
+    }
+
+    /// <summary>原地复用 PathGeometry 节点坐标（每帧 0 堆分配，彻底消除原先每秒新建 96 个 StreamGeometry 引发的周期性 GC 掉帧）。</summary>
+    private static void UpdateWaveGeometryInPlace(
+        LineSegment? startLine,
+        PolyQuadraticBezierSegment? bezier,
+        LineSegment? endLine,
+        double[] levels,
+        double baseHeight)
+    {
+        if (startLine == null || bezier == null || endLine == null) return;
+        int n = levels.Length;
+        double stepX = WaveCanvasW / (n - 1);
+        var pts = bezier.Points;
+
+        double y0 = Math.Clamp(WaveCanvasH - baseHeight - levels[0], 4.0, WaveCanvasH);
+        startLine.Point = new Point(0, y0);
+
+        for (int i = 0; i < n - 1; i++)
+        {
+            double x1 = i * stepX;
+            double y1 = Math.Clamp(WaveCanvasH - baseHeight - levels[i], 4.0, WaveCanvasH);
+            double x2 = (i + 1) * stepX;
+            double y2 = Math.Clamp(WaveCanvasH - baseHeight - levels[i + 1], 4.0, WaveCanvasH);
+            pts[i * 2] = new Point(x1, y1);
+            pts[i * 2 + 1] = new Point((x1 + x2) * 0.5, (y1 + y2) * 0.5);
+        }
+
+        double yLast = Math.Clamp(WaveCanvasH - baseHeight - levels[n - 1], 4.0, WaveCanvasH);
+        endLine.Point = new Point(WaveCanvasW, yLast);
     }
 
     #endregion
@@ -6617,8 +9692,15 @@ public partial class MainWindow : Window
 
             RefreshQueueList();
             QueueOverlay.Visibility = Visibility.Visible;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateGlassBackdropRects);
             QueueOverlay.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, dur) { EasingFunction = ease });
-            QueuePanelTranslate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(340, 0, dur) { EasingFunction = ease });
+            var queueSlideIn = new DoubleAnimation(340, 0, dur) { EasingFunction = ease };
+            queueSlideIn.Completed += (_, _) =>
+            {
+                if (_isQueueOpen)
+                    UpdateGlassBackdropRects();
+            };
+            QueuePanelTranslate.BeginAnimation(TranslateTransform.XProperty, queueSlideIn);
         }
         else
         {
@@ -6692,9 +9774,165 @@ public partial class MainWindow : Window
         }
     }
 
+    private void HandleGlobalHotkeyAction(HotkeyAction action)
+    {
+        switch (action)
+        {
+            case HotkeyAction.PlayPause:
+                PlayPauseBtn_Click(this, new RoutedEventArgs());
+                break;
+            case HotkeyAction.NextTrack:
+                NextBtn_Click(this, new RoutedEventArgs());
+                break;
+            case HotkeyAction.PrevTrack:
+                PrevBtn_Click(this, new RoutedEventArgs());
+                break;
+            case HotkeyAction.VolumeUp:
+                AdjustVolumeByDelta(+2);
+                break;
+            case HotkeyAction.VolumeDown:
+                AdjustVolumeByDelta(-2);
+                break;
+        }
+    }
+
+    private void AdjustVolumeByDelta(int deltaPct)
+    {
+        if (_player.IsMuted && deltaPct > 0)
+            _player.IsMuted = false;
+        int curPct = (int)Math.Round(Math.Clamp(_player.Volume, 0.0, 1.0) * 100.0);
+        int nextPct = Math.Clamp(curPct + deltaPct, 0, 100);
+        double next = nextPct / 100.0;
+        _syncingVolume = true;
+        VolumeSlider.Value = next;
+        if (BigVolumeSlider != null) BigVolumeSlider.Value = next;
+        _player.Volume = next;
+        UpdateMuteGlyph();
+        _syncingVolume = false;
+        if (!_isInLowPowerBackground)
+            ShowTransientVolumeBadge();
+        ScheduleSaveVolume();
+    }
+
+    private void ApplyGlobalHotkeys(bool showConflictToast)
+    {
+        if (_globalHotkeys == null) return;
+        var failed = _globalHotkeys.ApplySettings(_settings);
+        UpdateGlobalHotkeyVisuals();
+        if (showConflictToast && failed.Count > 0)
+            ShowToast($"被其他软件占用：{string.Join("、", failed)}（点击可自定义换键）");
+    }
+
+    private void UpdateGlobalHotkeyVisuals()
+    {
+        if (GlobalHotkeysPanel != null)
+            GlobalHotkeysPanel.Visibility = _settings.EnableGlobalHotkeys ? Visibility.Visible : Visibility.Collapsed;
+
+        var accent = Application.Current.Resources["ThemeAccentBrush"] as Brush ?? BrushNeteaseRed;
+        var normalBg = Application.Current.Resources["ThemeSurfaceBrush"] as Brush ?? Brushes.Transparent;
+        var normalFg = Application.Current.Resources["ThemeTextPrimary"] as Brush ?? Brushes.White;
+
+        void StyleBtn(Button? btn, HotkeyAction act, string combo)
+        {
+            if (btn == null) return;
+            bool rec = _recordingHotkeyAction == act;
+            bool conflict = !rec && _settings.EnableGlobalHotkeys && (_globalHotkeys?.IsFailed(act) == true);
+            btn.Content = rec
+                ? "请按下组合键... (Esc取消)"
+                : (conflict ? $"{GlobalHotkeyService.FormatDisplay(combo)} · 被占用" : GlobalHotkeyService.FormatDisplay(combo));
+            btn.Background = rec ? accent : normalBg;
+            btn.Foreground = rec ? Brushes.White : (conflict ? BrushNeteaseRed : normalFg);
+        }
+
+        StyleBtn(HotkeyBtnPlayPause, HotkeyAction.PlayPause, _settings.HotkeyPlayPause);
+        StyleBtn(HotkeyBtnNext, HotkeyAction.NextTrack, _settings.HotkeyNext);
+        StyleBtn(HotkeyBtnPrev, HotkeyAction.PrevTrack, _settings.HotkeyPrev);
+        StyleBtn(HotkeyBtnVolUp, HotkeyAction.VolumeUp, _settings.HotkeyVolUp);
+        StyleBtn(HotkeyBtnVolDown, HotkeyAction.VolumeDown, _settings.HotkeyVolDown);
+    }
+
+    private void GlobalHotkeysToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializingSettings) return;
+        _recordingHotkeyAction = null;
+        _settings.EnableGlobalHotkeys = ChkGlobalHotkeys.IsChecked == true;
+        UpdateGlobalHotkeyVisuals();
+        AppSettingsService.Save(_settings);
+        ApplyGlobalHotkeys(showConflictToast: true);
+        if (_settings.EnableGlobalHotkeys)
+            ShowToast("已开启全局快捷键（全屏游戏 / 托盘后台均可用）");
+        else
+            ShowToast("已关闭全局快捷键");
+    }
+
+    private void HotkeyRecordBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not string tag || !Enum.TryParse<HotkeyAction>(tag, out var act))
+            return;
+
+        if (_recordingHotkeyAction == act)
+        {
+            _recordingHotkeyAction = null;
+            ApplyGlobalHotkeys(showConflictToast: false);
+        }
+        else
+        {
+            _recordingHotkeyAction = act;
+            _globalHotkeys?.UnregisterAll(); // 录制期间暂解绑，避免旧热键拦截新输入
+        }
+        UpdateGlobalHotkeyVisuals();
+    }
+
+    private void ResetHotkeys_Click(object sender, RoutedEventArgs e)
+    {
+        _recordingHotkeyAction = null;
+        _settings.HotkeyPlayPause = "Ctrl+Shift+Space";
+        _settings.HotkeyNext = "Ctrl+Shift+Right";
+        _settings.HotkeyPrev = "Ctrl+Shift+Left";
+        _settings.HotkeyVolUp = "Ctrl+Shift+Up";
+        _settings.HotkeyVolDown = "Ctrl+Shift+Down";
+        AppSettingsService.Save(_settings);
+        UpdateGlobalHotkeyVisuals();
+        ApplyGlobalHotkeys(showConflictToast: true);
+        ShowToast("全局快捷键已恢复默认（Ctrl + Shift + 方向键/空格）");
+    }
+
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         MarkUserActivity();
+
+        if (_recordingHotkeyAction is HotkeyAction recAction)
+        {
+            Key actualKey = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (actualKey == Key.Escape)
+            {
+                _recordingHotkeyAction = null;
+                UpdateGlobalHotkeyVisuals();
+                ApplyGlobalHotkeys(showConflictToast: false);
+                e.Handled = true;
+                return;
+            }
+
+            var combo = GlobalHotkeyService.BuildComboString(Keyboard.Modifiers, actualKey);
+            if (!string.IsNullOrEmpty(combo))
+            {
+                switch (recAction)
+                {
+                    case HotkeyAction.PlayPause: _settings.HotkeyPlayPause = combo; break;
+                    case HotkeyAction.NextTrack: _settings.HotkeyNext = combo; break;
+                    case HotkeyAction.PrevTrack: _settings.HotkeyPrev = combo; break;
+                    case HotkeyAction.VolumeUp: _settings.HotkeyVolUp = combo; break;
+                    case HotkeyAction.VolumeDown: _settings.HotkeyVolDown = combo; break;
+                }
+                _recordingHotkeyAction = null;
+                AppSettingsService.Save(_settings);
+                UpdateGlobalHotkeyVisuals();
+                ApplyGlobalHotkeys(showConflictToast: true);
+                ShowToast($"快捷键已设为 {GlobalHotkeyService.FormatDisplay(combo)}");
+            }
+            e.Handled = true;
+            return;
+        }
 
         // 输入框内打字时不拦截快捷键（Esc 除外）
         bool isTyping = Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase;
@@ -6710,6 +9948,12 @@ public partial class MainWindow : Window
             if (SettingsOverlay.Visibility == Visibility.Visible)
             {
                 CloseSettings_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (WhatsNewOverlay.Visibility == Visibility.Visible)
+            {
+                CloseWhatsNew_Click(this, new RoutedEventArgs());
                 e.Handled = true;
                 return;
             }
@@ -6754,9 +9998,9 @@ public partial class MainWindow : Window
         switch (e.Key)
         {
             case Key.Space:
-                if (_player.CurrentTrack != null)
+                if (_player.CurrentTrack != null || _pendingResumeTrack != null)
                 {
-                    _player.TogglePlayPause();
+                    PlayPauseBtn_Click(this, new RoutedEventArgs());
                     e.Handled = true;
                 }
                 break;
@@ -6769,7 +10013,7 @@ public partial class MainWindow : Window
                 }
                 else if (_player.CurrentTrack != null)
                 {
-                    _player.Seek(_player.Position + TimeSpan.FromSeconds(5));
+                    SeekCurrentTrack(_player.Position + TimeSpan.FromSeconds(5));
                     e.Handled = true;
                 }
                 break;
@@ -6782,18 +10026,18 @@ public partial class MainWindow : Window
                 }
                 else if (_player.CurrentTrack != null)
                 {
-                    _player.Seek(_player.Position - TimeSpan.FromSeconds(5));
+                    SeekCurrentTrack(_player.Position - TimeSpan.FromSeconds(5));
                     e.Handled = true;
                 }
                 break;
 
             case Key.Up when ctrl:
-                VolumeSlider.Value = Math.Clamp(VolumeSlider.Value + 0.05, 0.0, 1.0);
+                VolumeSlider.Value = Math.Clamp(Math.Round(VolumeSlider.Value * 100.0) + 2.0, 0.0, 100.0) / 100.0;
                 e.Handled = true;
                 break;
 
             case Key.Down when ctrl:
-                VolumeSlider.Value = Math.Clamp(VolumeSlider.Value - 0.05, 0.0, 1.0);
+                VolumeSlider.Value = Math.Clamp(Math.Round(VolumeSlider.Value * 100.0) - 2.0, 0.0, 100.0) / 100.0;
                 e.Handled = true;
                 break;
         }
