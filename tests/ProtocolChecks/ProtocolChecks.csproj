@@ -19,5 +19,6 @@
     <Compile Include="../../CloudLitePlayer/Services/NeteaseCrypto.cs" Link="Services/NeteaseCrypto.cs" />
     <Compile Include="../../CloudLitePlayer/Services/LrcParser.cs" Link="Services/LrcParser.cs" />
     <Compile Include="../../CloudLitePlayer/Services/LyricTimeline.cs" Link="Services/LyricTimeline.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/ProxyFallbackHttpHandler.cs" Link="Services/ProxyFallbackHttpHandler.cs" />
   </ItemGroup>
 </Project>

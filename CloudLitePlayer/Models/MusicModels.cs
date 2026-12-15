@@ -6,17 +6,33 @@ namespace CloudLitePlayer.Models;
 
 public enum AudioQuality
 {
-    Standard,
-    Higher,
-    ExHigh,
-    Lossless,
-    HiRes,
-    Spatial,
-    Master
+    Standard = 0,
+    Higher = 1,
+    ExHigh = 2,
+    Lossless = 3,
+    HiRes = 4,
+    Spatial = 5, // 网易云：高清臻音 (jyeffect, VIP) / QQ：臻品全景声
+    Master = 6,  // 网易云：超清母带 (jymaster, SVIP) / QQ：臻品母带 2.0
+    Dolby = 7,   // 网易云：臻音全景声 (dolby, VIP)
+    Sky = 8      // 网易云：沉浸环绕声 (sky, SVIP)
 }
 
 public static class AudioQualityExtensions
 {
+    public static int ToRank(this AudioQuality q) => q switch
+    {
+        AudioQuality.Standard => 0,
+        AudioQuality.Higher => 1,
+        AudioQuality.ExHigh => 2,
+        AudioQuality.Lossless => 3,
+        AudioQuality.HiRes => 4,
+        AudioQuality.Spatial => 5,
+        AudioQuality.Dolby => 6,
+        AudioQuality.Sky => 7,
+        AudioQuality.Master => 8,
+        _ => 2
+    };
+
     public static string ToApiLevel(this AudioQuality q) => q switch
     {
         AudioQuality.Standard => "standard",
@@ -25,6 +41,8 @@ public static class AudioQualityExtensions
         AudioQuality.Lossless => "lossless",
         AudioQuality.HiRes => "hires",
         AudioQuality.Spatial => "jyeffect",
+        AudioQuality.Dolby => "dolby",
+        AudioQuality.Sky => "sky",
         AudioQuality.Master => "jymaster",
         _ => "exhigh"
     };
@@ -32,7 +50,9 @@ public static class AudioQualityExtensions
     public static AudioQuality? FromApiLevel(string? level) => (level ?? string.Empty).ToLowerInvariant() switch
     {
         "jymaster" => AudioQuality.Master,
-        "jyeffect" or "sky" or "dolby" => AudioQuality.Spatial,
+        "sky" => AudioQuality.Sky,
+        "dolby" => AudioQuality.Dolby,
+        "jyeffect" => AudioQuality.Spatial,
         "hires" => AudioQuality.HiRes,
         "lossless" => AudioQuality.Lossless,
         "exhigh" => AudioQuality.ExHigh,
@@ -48,7 +68,7 @@ public static class AudioQualityExtensions
             return q switch
             {
                 AudioQuality.Master => "臻品母带 2.0",
-                AudioQuality.Spatial => "臻品全景声",
+                AudioQuality.Spatial or AudioQuality.Sky or AudioQuality.Dolby => "臻品全景声",
                 AudioQuality.HiRes => "Hi-Res 品质",
                 AudioQuality.Lossless => "SQ 无损",
                 AudioQuality.ExHigh or AudioQuality.Higher => "HQ 高品质",
@@ -60,6 +80,8 @@ public static class AudioQualityExtensions
         return q switch
         {
             AudioQuality.Master => "超清母带",
+            AudioQuality.Sky => "沉浸环绕声",
+            AudioQuality.Dolby => "臻音全景",
             AudioQuality.Spatial => "高清臻音",
             AudioQuality.HiRes => "Hi-Res",
             AudioQuality.Lossless => "无损",
@@ -78,6 +100,8 @@ public static class AudioQualityExtensions
         return q switch
         {
             AudioQuality.Master => "超清母带",
+            AudioQuality.Sky => "沉浸环绕声",
+            AudioQuality.Dolby => "臻音全景",
             AudioQuality.Spatial => "高清臻音",
             AudioQuality.HiRes => "Hi-Res",
             AudioQuality.Lossless => "无损音质",
@@ -92,7 +116,8 @@ public static class AudioQualityExtensions
 public enum MusicSource
 {
     Netease,
-    QQ
+    QQ,
+    Local
 }
 
 public enum PlayMode
@@ -117,6 +142,8 @@ public class TrackItem : INotifyPropertyChanged
     public long Id { get; set; }
     /// <summary>本人网易云云盘记录所属账号；0 表示普通曲目。Id 保留云盘 songId。</summary>
     public long CloudOwnerId { get; set; }
+    /// <summary>网易云「音乐云盘」上传文件的 songId；普通曲目为 0。云盘播放时优先使用此 ID。</summary>
+    public long CloudSongId { get; set; }
     /// <summary>曲目来源；Id 与 ExternalId 都只在各自来源内唯一。</summary>
     public MusicSource Source { get; set; } = MusicSource.Netease;
     /// <summary>源站自己的标识（QQ 音乐是 songmid），网易云曲目留空。</summary>
@@ -173,7 +200,8 @@ public class TrackItem : INotifyPropertyChanged
         ? string.Empty
         : (Source == MusicSource.QQ
             ? CoverUrl.Replace("R300x300", "R150x150", StringComparison.OrdinalIgnoreCase)
-            : CoverUrl.Contains("param=", StringComparison.OrdinalIgnoreCase)
+            : (CoverUrl.StartsWith("embedded:", StringComparison.Ordinal) ||
+               CoverUrl.Contains("param=", StringComparison.OrdinalIgnoreCase))
                 ? CoverUrl
                 : $"{CoverUrl}{(CoverUrl.Contains('?') ? "&" : "?")}param=80y80");
     public long DurationMs { get; set; }
@@ -344,12 +372,23 @@ public class UserProfile
     public bool IsLoggedIn => UserId > 0;
 }
 
+public sealed class LyricWord
+{
+    public TimeSpan Start { get; init; }
+    public TimeSpan Duration { get; init; }
+    public string Text { get; init; } = string.Empty;
+}
+
 public class LyricLine : INotifyPropertyChanged
 {
     public TimeSpan Time { get; set; }
+    public TimeSpan Duration { get; set; }
+    public List<LyricWord> Words { get; set; } = [];
     public string Text { get; set; } = string.Empty;
     public string Translation { get; set; } = string.Empty;
+    public string Romaji { get; set; } = string.Empty;
     public bool HasTranslation => !string.IsNullOrWhiteSpace(Translation);
+    public bool HasRomaji => !string.IsNullOrWhiteSpace(Romaji);
 
     private bool _showTranslation = true;
     public bool ShowTranslation
@@ -366,7 +405,23 @@ public class LyricLine : INotifyPropertyChanged
         }
     }
 
+    private bool _showRomaji = false;
+    public bool ShowRomaji
+    {
+        get => _showRomaji;
+        set
+        {
+            if (_showRomaji != value)
+            {
+                _showRomaji = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(DisplayRomaji));
+            }
+        }
+    }
+
     public bool DisplayTranslation => _showTranslation && HasTranslation;
+    public bool DisplayRomaji => _showRomaji && HasRomaji;
 
     private bool _isActive;
     public bool IsActive
@@ -468,4 +523,3 @@ public class AmbientPalette
     public Color Accent { get; set; } = Color.FromRgb(96, 42, 74);
     public Color DeepBase { get; set; } = Color.FromRgb(14, 14, 20);
 }
-

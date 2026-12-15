@@ -14,7 +14,7 @@
         ResizeMode="NoResize"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
-        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="Grayscale"
         TextOptions.TextHintingMode="Fixed"
         SizeChanged="Window_SizeChanged"
@@ -193,8 +193,23 @@
 
                     <Border Width="1" Height="14" Background="#2EFFFFFF" Margin="4,0" VerticalAlignment="Center"/>
 
-                    <!-- 恢复主窗口 / 鼠标穿透锁定 / 隐藏桌面歌词 -->
+                    <!-- 全局置顶开关 / 鼠标穿透锁定 / 恢复主窗口 / 隐藏桌面歌词 -->
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,0,0">
+                        <Button x:Name="TopmostToggleBtn" Height="24" Padding="7,0" Margin="0,0,3,0" Cursor="Hand"
+                                Background="#38FA2D48" BorderBrush="#88FA2D48"
+                                ToolTip="全局置顶：已开启（点击切换为不全局覆盖，不再遮挡其他窗口或游戏）"
+                                Click="TopmostToggleBtn_Click">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border Background="{TemplateBinding Background}"
+                                            BorderBrush="{TemplateBinding BorderBrush}"
+                                            BorderThickness="1" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                </ControlTemplate>
+                            </Button.Template>
+                            <TextBlock x:Name="TopmostToggleBtnText" Text="置顶" FontSize="11.5" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
+                        </Button>
                         <Button x:Name="ClickThroughBtn" Height="24" Padding="7,0" Margin="0,0,3,0" Cursor="Hand"
                                 Background="#26FFFFFF" BorderBrush="#46FFFFFF"
                                 ToolTip="开启鼠标穿透（纯悬浮显示，鼠标可直接点击后方应用；需调整时从主界面关闭穿透）"
@@ -224,7 +239,7 @@
             <!-- 核心歌词显示区（响应用户透明度；支持「歌词页多行滚动模式」与「传统单行模式」一键切换） -->
             <Grid x:Name="LyricsContentContainer" Grid.Row="1" Background="Transparent">
 
-                <!-- 模式 A：歌词页同款多行滚动模式（Apple Music 风格 + 渐隐遮罩 + 平滑阻尼居中滚动） -->
+                <!-- 模式 A：歌词页同款多行滚动模式（渐隐遮罩 + 平滑阻尼居中滚动） -->
                 <Grid x:Name="ImmersiveLyricsContainer" Margin="18,2,18,12" Visibility="Visible">
                     <ScrollViewer x:Name="ImmersiveScrollViewer"
                                   VerticalScrollBarVisibility="Hidden"

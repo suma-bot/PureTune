@@ -13,6 +13,8 @@ namespace CloudLitePlayer.Services;
 ///   将 Next 句柄的第 0 个样本紧接在 Current 最后一个样本之后直接写入同一音频缓冲区（0.000ms 停顿）。
 /// - 模块 4：BASS 内置 MP3 LAME/Xing 头与 M4A elst 原子裁剪 + FLAC 原生无损解码，首尾波形严丝合缝。
 /// </summary>
+public readonly record struct AudioOutputDevice(int Index, string Name, bool IsDefault, bool IsCurrent);
+
 public sealed class BassGaplessEngine : IDisposable
 {
     public const int OutputSampleRate = 48000;
@@ -24,6 +26,8 @@ public sealed class BassGaplessEngine : IDisposable
     private bool _initialized;
     private int _flacPlugin;
     private int _mixer;
+    private int _activeDeviceIndex = -1;
+    private string _preferredDeviceName = string.Empty;
 
     private int _currentHandle;
     private TrackItem? _currentTrack;
@@ -195,15 +199,25 @@ public sealed class BassGaplessEngine : IDisposable
             Bass.Configure(Configuration.UpdatePeriod, 15);
             Bass.Configure(Configuration.PlaybackBufferLength, 120);
 
-            if (!Bass.Init(-1, OutputSampleRate, DeviceInitFlags.Default))
+            int initDevice = ResolveDeviceIndexByName(_preferredDeviceName);
+            if (!Bass.Init(initDevice, OutputSampleRate, DeviceInitFlags.Default))
             {
                 var err = Bass.LastError;
                 if (err != Errors.Already)
                 {
-                    DiagnosticLogger.Error("BASS", $"Bass.Init failed: {err}");
-                    return false;
+                    // 首选设备不可用时回退系统默认设备
+                    if (initDevice != -1 && (Bass.Init(-1, OutputSampleRate, DeviceInitFlags.Default) || Bass.LastError == Errors.Already))
+                    {
+                        DiagnosticLogger.Warn("BASS", $"Preferred device '{_preferredDeviceName}' failed ({err}), fell back to default.");
+                    }
+                    else
+                    {
+                        DiagnosticLogger.Error("BASS", $"Bass.Init failed: {err}");
+                        return false;
+                    }
                 }
             }
+            _activeDeviceIndex = Bass.CurrentDevice;
 
             // 仅从应用目录或运行时的原生解包目录加载插件。
             var nativeDirectories = new[] { AppContext.BaseDirectory }.Concat(
@@ -242,6 +256,125 @@ public sealed class BassGaplessEngine : IDisposable
             DiagnosticLogger.Error("BASS", "EnsureInitialized exception", ex);
             return false;
         }
+    }
+
+    public void SetPreferredOutputDevice(string? deviceName)
+    {
+        lock (_lock)
+            _preferredDeviceName = deviceName?.Trim() ?? string.Empty;
+    }
+
+    public List<AudioOutputDevice> GetOutputDevices()
+    {
+        var result = new List<AudioOutputDevice>();
+        try
+        {
+            int currentDevice = _initialized ? _activeDeviceIndex : ResolveDeviceIndexByName(_preferredDeviceName);
+            bool useDefault = string.IsNullOrWhiteSpace(_preferredDeviceName);
+            result.Add(new AudioOutputDevice(-1, "系统默认输出设备", true, useDefault));
+
+            int count = Bass.DeviceCount;
+            for (int i = 1; i < count; i++)
+            {
+                if (!Bass.GetDeviceInfo(i, out var info))
+                    continue;
+                if (!info.IsEnabled)
+                    continue;
+                string name = string.IsNullOrWhiteSpace(info.Name) ? $"音频设备 #{i}" : info.Name.Trim();
+                bool isCurrent = !useDefault && (i == currentDevice || string.Equals(name, _preferredDeviceName, StringComparison.OrdinalIgnoreCase));
+                result.Add(new AudioOutputDevice(i, name, info.IsDefault, isCurrent));
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLogger.Warn("BASS", $"GetOutputDevices failed: {ex.Message}");
+            if (result.Count == 0)
+                result.Add(new AudioOutputDevice(-1, "系统默认输出设备", true, true));
+        }
+        return result;
+    }
+
+    public bool SwitchOutputDevice(int deviceIndex, string? deviceName)
+    {
+        lock (_lock)
+        {
+            if (_disposed) return false;
+            _preferredDeviceName = deviceIndex < 0 ? string.Empty : (deviceName?.Trim() ?? string.Empty);
+            if (!_initialized || _mixer == 0)
+                return true;
+
+            int concreteIndex = deviceIndex;
+            if (concreteIndex < 0)
+            {
+                concreteIndex = FindSystemDefaultDeviceIndex();
+                if (concreteIndex <= 0)
+                    return false;
+            }
+
+            if (concreteIndex == _activeDeviceIndex)
+                return true;
+
+            try
+            {
+                if (!Bass.Init(concreteIndex, OutputSampleRate, DeviceInitFlags.Default))
+                {
+                    var err = Bass.LastError;
+                    if (err != Errors.Already)
+                    {
+                        DiagnosticLogger.Error("BASS", $"SwitchOutputDevice Bass.Init({concreteIndex}) failed: {err}");
+                        return false;
+                    }
+                }
+
+                Bass.CurrentDevice = concreteIndex;
+                if (!Bass.ChannelSetDevice(_mixer, concreteIndex))
+                {
+                    DiagnosticLogger.Error("BASS", $"SwitchOutputDevice ChannelSetDevice({concreteIndex}) failed: {Bass.LastError}");
+                    return false;
+                }
+
+                _activeDeviceIndex = concreteIndex;
+                ApplyMixerVolume();
+                if (_isPlaying && Bass.ChannelIsActive(_mixer) != PlaybackState.Playing)
+                    Bass.ChannelPlay(_mixer, false);
+
+                DiagnosticLogger.Info("BASS", $"Switched audio output device -> #{concreteIndex} ({_preferredDeviceName})");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLogger.Error("BASS", "SwitchOutputDevice exception", ex);
+                return false;
+            }
+        }
+    }
+
+    private static int FindSystemDefaultDeviceIndex()
+    {
+        int count = Bass.DeviceCount;
+        int firstEnabled = -1;
+        for (int i = 1; i < count; i++)
+        {
+            if (!Bass.GetDeviceInfo(i, out var info) || !info.IsEnabled)
+                continue;
+            if (firstEnabled < 0) firstEnabled = i;
+            if (info.IsDefault) return i;
+        }
+        return firstEnabled;
+    }
+
+    private static int ResolveDeviceIndexByName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return -1;
+        int count = Bass.DeviceCount;
+        for (int i = 1; i < count; i++)
+        {
+            if (Bass.GetDeviceInfo(i, out var info) && info.IsEnabled &&
+                string.Equals(info.Name?.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+        return -1;
     }
 
     private void ApplyMixerVolume()

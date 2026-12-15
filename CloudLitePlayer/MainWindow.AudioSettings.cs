@@ -27,6 +27,7 @@ public partial class MainWindow
     {
         SettingsNeteaseQualityBtn.Content = GetPreferredQuality(MusicSource.Netease).ToDisplayName() + " ›";
         SettingsQQQualityBtn.Content = GetPreferredQuality(MusicSource.QQ).ToDisplayName(MusicSource.QQ) + " ›";
+        RefreshAudioDeviceButtonText();
         var track = _player.CurrentTrack;
         if (track == null)
         {
@@ -149,11 +150,24 @@ public partial class MainWindow
             _actualQualityTrackId = track.Id;
             _actualQualitySource = track.Source;
             _actualTrackQuality = actual;
-            UpdateQualityBadgeTexts();
-            string result = actual is { } granted ? granted.ToDisplayName(source) : "音源未报告";
-            ShowToast(actual is { } q && q < quality
-                ? $"目标「{target}」已保存，本曲使用「{result}」（账号权益或曲目缺档）"
-                : $"音质已应用 · 目标：{target} · 实际：{result}");
+
+            // 若当前账号无权限或曲目缺档导致服务端降档，音质选择与显示同步回退到实际可用音质
+            if (actual is { } granted && granted.ToRank() < quality.ToRank())
+            {
+                if (source == MusicSource.QQ) _settings.QQQuality = granted;
+                else _settings.Quality = granted;
+                if (_activeSource == source) _player.Quality = granted;
+                AppSettingsService.Save(_settings);
+                UpdateQualityPopupForSource(source);
+                UpdateQualityBadgeTexts();
+                ShowToast($"当前账号或曲目不支持「{target}」，已自动回退为「{granted.ToDisplayName(source)}」");
+            }
+            else
+            {
+                UpdateQualityBadgeTexts();
+                string result = actual is { } okQ ? okQ.ToDisplayName(source) : target;
+                ShowToast($"已切换音质：{result}");
+            }
             _ = PrefetchNextTrackUrlAsync();
         }
         catch (OperationCanceledException) { }
@@ -164,6 +178,45 @@ public partial class MainWindow
         finally
         {
             if (ReferenceEquals(_qualityChangeCts, cts)) _qualityChangeCts = null;
+        }
+    }
+
+    private void RefreshAudioDeviceButtonText()
+    {
+        if (SettingsAudioDeviceBtnText == null) return;
+        string name = string.IsNullOrWhiteSpace(_settings.PreferredAudioDeviceName)
+            ? "系统默认输出设备"
+            : _settings.PreferredAudioDeviceName;
+        SettingsAudioDeviceBtnText.Text = name + " ›";
+    }
+
+    private void SettingsAudioDevice_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe) return;
+        var devices = _player.GetOutputDevices();
+        AudioDeviceList.ItemsSource = devices;
+        AudioDevicePopup.PlacementTarget = fe;
+        AudioDevicePopup.IsOpen = true;
+    }
+
+    private void AudioDeviceOption_Click(object sender, RoutedEventArgs e)
+    {
+        AudioDevicePopup.IsOpen = false;
+        if (sender is not FrameworkElement fe || fe.Tag is not AudioOutputDevice device)
+            return;
+
+        string savedName = device.Index < 0 ? string.Empty : device.Name;
+        bool ok = _player.SwitchOutputDevice(device.Index, savedName);
+        if (ok)
+        {
+            _settings.PreferredAudioDeviceName = savedName;
+            AppSettingsService.Save(_settings);
+            RefreshAudioDeviceButtonText();
+            ShowToast($"已切换输出设备：{device.Name}");
+        }
+        else
+        {
+            ShowToast($"切换输出设备失败：{device.Name}");
         }
     }
 }

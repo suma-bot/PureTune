@@ -24,9 +24,9 @@ public class AudioPlayerService : IDisposable
     private TrackItem? _markedTrack;
     public bool HasMixedSources { get; private set; }
     public long QueueRevision { get; private set; }
+    private List<TrackItem> _originalQueue = [];
     private int _currentIndex = -1;
     private int _upNextCount;
-    private int? _plannedShuffleNextIndex;
 
     private int FindTrackIndex(TrackItem track) => _referenceIndex.TryGetValue(track, out var exact) ? exact
         : _queueIndex.TryGetValue(TrackKey.From(track), out var first) ? first : -1;
@@ -95,7 +95,17 @@ public class AudioPlayerService : IDisposable
         set
         {
             if (_mode == value) return;
+            var prev = _mode;
             _mode = value;
+            if (value == PlayMode.Shuffle && _queue.Count > 1)
+            {
+                if (_originalQueue.Count == 0) _originalQueue = [.. _queue];
+                ApplyShuffleOrderLocked();
+            }
+            else if (prev == PlayMode.Shuffle && value != PlayMode.Shuffle)
+            {
+                RestoreOriginalOrder();
+            }
             InvalidatePlaybackOrder();
         }
     }
@@ -202,7 +212,6 @@ public class AudioPlayerService : IDisposable
                     !_engine.HasLoadedTrack(nextTrack)) return;
                 ClearResumePosition();
                 _prefetchTriggeredFor = null;
-                _plannedShuffleNextIndex = null;
                 int prevIndex = _currentIndex;
                 var idx = FindTrackIndex(nextTrack);
                 _currentIndex = idx >= 0 ? idx : AddQueueTrack(nextTrack);
@@ -346,9 +355,10 @@ public class AudioPlayerService : IDisposable
         var incoming = tracks.ToList();
         var previous = CurrentTrack;
         int previousIndex = _currentIndex;
-        bool changed = !_queue.SequenceEqual(incoming) || _upNextCount > 0 || _plannedShuffleNextIndex.HasValue;
+        bool changed = !_queue.SequenceEqual(incoming) || _upNextCount > 0;
         MarkTrack(null);
         foreach (var t in _queue) t.IsPlaying = false;
+        _originalQueue = [.. incoming];
         _queue = incoming;
         foreach (var t in _queue) t.IsPlaying = false;
         RebuildQueueIndices();
@@ -356,6 +366,8 @@ public class AudioPlayerService : IDisposable
         _currentIndex = FindTrackIndex(selected);
         if (_currentIndex < 0 && _queue.Count > 0)
             _currentIndex = 0;
+        if (Mode == PlayMode.Shuffle && _queue.Count > 1)
+            ApplyShuffleOrderLocked();
         if (previous != null && !IsCurrentTrack(previous)) CancelPlayRequest();
         DiscardResumePositionForOtherTrack(CurrentTrack);
         InvalidatePlaybackOrder(changed || previousIndex != _currentIndex);
@@ -363,10 +375,75 @@ public class AudioPlayerService : IDisposable
 
     private void InvalidatePlaybackOrder(bool changed = true)
     {
-        _plannedShuffleNextIndex = null;
         QueueRevision++;
         InvalidatePreload();
         if (changed) PlaybackOrderChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Fisher-Yates 真洗牌：将当前正在播放的曲目固定在队首（索引 0），其余曲目彻底随机打乱，
+    /// 让「待播清单」UI、无缝预加载、下一首与上一首 100% 严格按同一套随机顺序推进。
+    /// </summary>
+    public void ApplyShuffleOrder()
+    {
+        if (_queue.Count <= 1) return;
+        if (_originalQueue.Count == 0)
+            _originalQueue = [.. _queue];
+        ApplyShuffleOrderLocked();
+        InvalidatePlaybackOrder();
+    }
+
+    private void ApplyShuffleOrderLocked()
+    {
+        if (_queue.Count <= 1) return;
+        TrackItem? current = (_currentIndex >= 0 && _currentIndex < _queue.Count) ? _queue[_currentIndex] : null;
+        var pinned = new List<TrackItem>();
+        var pinnedKeys = new HashSet<TrackKey>();
+        if (current != null)
+        {
+            pinned.Add(current);
+            pinnedKeys.Add(TrackKey.From(current));
+        }
+        if (_upNextCount > 0 && _currentIndex >= 0)
+        {
+            int upEnd = Math.Min(_queue.Count - 1, _currentIndex + _upNextCount);
+            for (int i = _currentIndex + 1; i <= upEnd; i++)
+            {
+                var up = _queue[i];
+                if (pinnedKeys.Add(TrackKey.From(up))) pinned.Add(up);
+            }
+        }
+        var rest = new List<TrackItem>(_queue.Count);
+        foreach (var t in _queue)
+        {
+            if (!pinnedKeys.Contains(TrackKey.From(t)))
+                rest.Add(t);
+        }
+        for (int i = rest.Count - 1; i > 0; i--)
+        {
+            int j = _rng.Next(i + 1);
+            (rest[i], rest[j]) = (rest[j], rest[i]);
+        }
+        _queue.Clear();
+        _queue.AddRange(pinned);
+        _queue.AddRange(rest);
+        _currentIndex = _queue.Count > 0 ? 0 : -1;
+        _upNextCount = current != null ? Math.Max(0, pinned.Count - 1) : 0;
+        RebuildQueueIndices();
+    }
+
+    private void RestoreOriginalOrder()
+    {
+        if (_originalQueue.Count == 0) return;
+        var current = CurrentTrack;
+        _queue = [.. _originalQueue];
+        _upNextCount = 0;
+        RebuildQueueIndices();
+        if (current != null)
+        {
+            int idx = FindTrackIndex(current);
+            if (idx >= 0) _currentIndex = idx;
+        }
     }
 
     public void AppendToQueue(IEnumerable<TrackItem> tracks)
@@ -377,6 +454,7 @@ public class AudioPlayerService : IDisposable
             if (_queueIndex.ContainsKey(TrackKey.From(t))) continue;
             t.IsPlaying = false;
             AddQueueTrack(t);
+            if (_originalQueue.Count > 0) _originalQueue.Add(t);
             added = true;
         }
         if (added) InvalidatePlaybackOrder();
@@ -413,6 +491,7 @@ public class AudioPlayerService : IDisposable
         {
             _queue = new List<TrackItem>(batch.Count);
             foreach (var t in batch) { t.IsPlaying = false; _queue.Add(t); }
+            _originalQueue = [.. _queue];
             _currentIndex = 0;
             _upNextCount = Math.Max(0, batch.Count - 1);
             RebuildQueueIndices();
@@ -449,6 +528,14 @@ public class AudioPlayerService : IDisposable
         _queue = rebuilt;
         _currentIndex = newCurrentIndex;
         _upNextCount = Math.Max(0, _upNextCount - removedInUpNext) + batch.Count;
+        if (_originalQueue.Count > 0)
+        {
+            var origKeys = new HashSet<TrackKey>(_originalQueue.Select(TrackKey.From));
+            foreach (var t in batch)
+            {
+                if (origKeys.Add(TrackKey.From(t))) _originalQueue.Add(t);
+            }
+        }
         RebuildQueueIndices();
         InvalidatePlaybackOrder();
         return new(batch.Count, false, batch[0]);
@@ -456,6 +543,53 @@ public class AudioPlayerService : IDisposable
 
     /// <summary>单曲「下一首播放」；返回 false 表示原本没有当前曲目，由调用方起播。</summary>
     public bool InsertNext(TrackItem track) => track != null && !EnqueueNext([track]).ShouldStartPlayback;
+
+    /// <summary>从待播队列中移除指定曲目（同时从原始顺序备份中移除，切回顺序播放也不会复活）。</summary>
+    public (bool Removed, bool WasCurrent, TrackItem? NextToPlay) RemoveFromQueue(TrackItem track)
+    {
+        if (track == null || _queue.Count == 0)
+            return (false, false, null);
+
+        int idx = FindTrackIndex(track);
+        if (idx < 0)
+            return (false, false, null);
+
+        var removedKey = TrackKey.From(_queue[idx]);
+        bool wasInUpNext = _upNextCount > 0 && idx > _currentIndex && idx <= _currentIndex + _upNextCount;
+        _queue[idx].IsPlaying = false;
+        if (ReferenceEquals(_markedTrack, _queue[idx])) _markedTrack = null;
+        _queue.RemoveAt(idx);
+        _originalQueue.RemoveAll(t => TrackKey.From(t) == removedKey);
+
+        bool wasCurrent = idx == _currentIndex;
+        TrackItem? nextToPlay = null;
+        if (idx < _currentIndex)
+        {
+            _currentIndex--;
+        }
+        else if (wasCurrent)
+        {
+            _upNextCount = 0;
+            if (_queue.Count == 0)
+            {
+                _currentIndex = -1;
+            }
+            else
+            {
+                _currentIndex = idx % _queue.Count;
+                nextToPlay = _queue[_currentIndex];
+            }
+        }
+        else if (wasInUpNext)
+        {
+            _upNextCount = Math.Max(0, _upNextCount - 1);
+        }
+
+        RebuildQueueIndices();
+        DiscardResumePositionForOtherTrack(CurrentTrack);
+        InvalidatePlaybackOrder();
+        return (true, wasCurrent, nextToPlay);
+    }
 
     public void SetBackgroundMode(bool isMinimized, bool keepLyricTicks = false)
     {
@@ -485,7 +619,6 @@ public class AudioPlayerService : IDisposable
         if (_currentIndex != prevIndex)
         {
             _upNextCount = 0;
-            _plannedShuffleNextIndex = null;
         }
     }
 
@@ -640,17 +773,6 @@ public class AudioPlayerService : IDisposable
         _ = FadeInAsync(milliseconds);
     }
 
-    private int PickShuffleNextIndex()
-    {
-        if (_queue.Count <= 1) return Math.Max(0, _currentIndex);
-        if (_plannedShuffleNextIndex is int planned && planned >= 0 && planned < _queue.Count && planned != _currentIndex)
-            return planned;
-        int next;
-        do { next = _rng.Next(_queue.Count); } while (next == _currentIndex);
-        _plannedShuffleNextIndex = next;
-        return next;
-    }
-
     public TrackItem? PeekNextTrack(int offset = 1)
     {
         if (_queue.Count == 0 || _currentIndex < 0)
@@ -661,13 +783,6 @@ public class AudioPlayerService : IDisposable
 
         if (Mode == PlayMode.SingleLoop)
             return CurrentTrack;
-
-        if (Mode == PlayMode.Shuffle)
-        {
-            if (_queue.Count <= 1) return CurrentTrack;
-            if (offset == 1) return _queue[PickShuffleNextIndex()];
-            return _queue[(_currentIndex + offset) % _queue.Count];
-        }
 
         return _queue[(_currentIndex + offset) % _queue.Count];
     }
@@ -835,7 +950,6 @@ public class AudioPlayerService : IDisposable
         if (_upNextCount > 0 && _currentIndex >= 0 && _currentIndex + 1 < _queue.Count)
         {
             _upNextCount--;
-            _plannedShuffleNextIndex = null;
             _currentIndex++;
             DiscardResumePositionForOtherTrack(CurrentTrack);
             return _queue[_currentIndex];
@@ -844,16 +958,6 @@ public class AudioPlayerService : IDisposable
         if (!manual && Mode == PlayMode.SingleLoop && CurrentTrack != null)
             return CurrentTrack;
 
-        if (Mode == PlayMode.Shuffle && _queue.Count > 1)
-        {
-            int next = PickShuffleNextIndex();
-            _plannedShuffleNextIndex = null;
-            _currentIndex = next;
-            DiscardResumePositionForOtherTrack(CurrentTrack);
-            return _queue[_currentIndex];
-        }
-
-        _plannedShuffleNextIndex = null;
         _currentIndex = (_currentIndex + 1) % _queue.Count;
         DiscardResumePositionForOtherTrack(CurrentTrack);
         return _queue[_currentIndex];
@@ -865,17 +969,6 @@ public class AudioPlayerService : IDisposable
             return null;
 
         _upNextCount = 0;
-        _plannedShuffleNextIndex = null;
-
-        if (Mode == PlayMode.Shuffle && _queue.Count > 1)
-        {
-            int prev;
-            do { prev = _rng.Next(_queue.Count); } while (prev == _currentIndex);
-            _currentIndex = prev;
-            DiscardResumePositionForOtherTrack(CurrentTrack);
-            return _queue[_currentIndex];
-        }
-
         _currentIndex = (_currentIndex - 1 + _queue.Count) % _queue.Count;
         DiscardResumePositionForOtherTrack(CurrentTrack);
         return _queue[_currentIndex];
@@ -929,6 +1022,10 @@ public class AudioPlayerService : IDisposable
     }
 
     public bool TryGetSpectrum(float[] fft128) => IsPlaying && _engine.TryGetSpectrum(fft128);
+
+    public void SetPreferredOutputDevice(string? deviceName) => _engine.SetPreferredOutputDevice(deviceName);
+    public List<AudioOutputDevice> GetOutputDevices() => _engine.GetOutputDevices();
+    public bool SwitchOutputDevice(int deviceIndex, string? deviceName) => _engine.SwitchOutputDevice(deviceIndex, deviceName);
 
     public void Dispose()
     {

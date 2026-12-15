@@ -119,6 +119,7 @@ public partial class DesktopLyricsWindow : Window
     private const int SWP_NOSIZE = 0x0001;
     private const int SWP_NOACTIVATE = 0x0010;
     private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private static readonly IntPtr HWND_NOTOPMOST = new(-2);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
@@ -141,6 +142,7 @@ public partial class DesktopLyricsWindow : Window
     private bool _showTranslation = true;
     private bool _hasTranslationInTrack;
     private bool _isClickThrough;
+    private bool _isTopmost = true;
     private bool _isDraggingControl;
     private bool _suppressSliderCallback;
     private string _lastMainText = string.Empty;
@@ -161,6 +163,7 @@ public partial class DesktopLyricsWindow : Window
     public event Action? NextRequested;
     public event Action? TranslateToggleRequested;
     public event Action? ClickThroughRequested;
+    public event Action? TopmostToggleRequested;
     public event Action? RestoreMainRequested;
     public event Action? HideRequested;
     public event Action<DesktopLyricsConfig>? ConfigChanged;
@@ -264,12 +267,41 @@ public partial class DesktopLyricsWindow : Window
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(exStyle));
     }
 
-    public void EnsureTopmostNoActivate()
+    public void SetTopmost(bool enabled)
     {
-        Topmost = true;
+        _isTopmost = enabled;
+        Topmost = enabled;
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != IntPtr.Zero)
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetWindowPos(hwnd, enabled ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+        if (TopmostToggleBtn != null && TopmostToggleBtnText != null)
+        {
+            if (enabled)
+            {
+                TopmostToggleBtn.Background = BrushTransOnBg;
+                TopmostToggleBtn.BorderBrush = BrushTransOnBorder;
+                TopmostToggleBtnText.Foreground = Brushes.White;
+                TopmostToggleBtnText.Text = "置顶";
+                TopmostToggleBtn.ToolTip = "全局置顶：已开启（点击取消置顶，不再全局覆盖其他窗口）";
+            }
+            else
+            {
+                TopmostToggleBtn.Background = BrushTransOffBg;
+                TopmostToggleBtn.BorderBrush = BrushTransOffBorder;
+                TopmostToggleBtnText.Foreground = BrushTransOffFg;
+                TopmostToggleBtnText.Text = "不置顶";
+                TopmostToggleBtn.ToolTip = "全局置顶：已关闭（不会全局覆盖其他窗口；点击恢复全局置顶）";
+            }
+        }
+    }
+
+    public void EnsureTopmostNoActivate()
+    {
+        Topmost = _isTopmost;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+            SetWindowPos(hwnd, _isTopmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
     public void SetPlayState(bool isPlaying)
@@ -786,6 +818,7 @@ public partial class DesktopLyricsWindow : Window
     private void NextBtn_Click(object sender, RoutedEventArgs e) => NextRequested?.Invoke();
     private void TranslateBtn_Click(object sender, RoutedEventArgs e) => TranslateToggleRequested?.Invoke();
     private void ClickThroughBtn_Click(object sender, RoutedEventArgs e) => ClickThroughRequested?.Invoke();
+    private void TopmostToggleBtn_Click(object sender, RoutedEventArgs e) => TopmostToggleRequested?.Invoke();
     private void RestoreBtn_Click(object sender, RoutedEventArgs e) => RestoreMainRequested?.Invoke();
     private void CloseBtn_Click(object sender, RoutedEventArgs e) => HideRequested?.Invoke();
 

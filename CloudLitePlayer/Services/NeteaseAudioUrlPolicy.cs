@@ -21,7 +21,7 @@ public sealed class NeteaseAudioUrlPolicy
         if (!host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return false;
         var label = host.AsSpan(0, host.Length - suffix.Length);
         if (label.Length > 0 && label[^1] is 'c' or 'C') label = label[..^1];
-        return label.Length is >= 2 and <= 4 && label[0] is 'm' or 'M' &&
+        return label.Length is >= 2 and <= 8 && label[0] is 'm' or 'M' &&
             label[1..].IndexOfAnyExceptInRange('0', '9') < 0;
     }
 
@@ -80,7 +80,8 @@ public sealed class NeteaseAudioUrlPolicy
                 !(bytes[0] == 169 && bytes[1] == 254) &&
                 !(bytes[0] == 172 && bytes[1] is >= 16 and <= 31) &&
                 !(bytes[0] == 192 && (bytes[1] == 0 || bytes[1] == 168 || (bytes[1] == 88 && bytes[2] == 99))) &&
-                !(bytes[0] == 198 && (bytes[1] is 18 or 19 || (bytes[1] == 51 && bytes[2] == 100))) &&
+                // Allow 198.18.0.0/15 for Clash / Mihomo / Surge TUN Fake-IP proxy compatibility.
+                !(bytes[0] == 198 && bytes[1] == 51 && bytes[2] == 100) &&
                 !(bytes[0] == 203 && bytes[1] == 0 && bytes[2] == 113);
         }
         // Only global unicast; exclude IETF special assignments, documentation, 6to4 and scoped addresses.

@@ -37,6 +37,7 @@ internal static class Program
         await NormalCommitRace(dispose: true);
         await HotCommitCancellation();
         await NativePreloadIdentityAndSession();
+        MetadataChecks.Run(Check);
     }
 
     private static async Task PreparationRetries()

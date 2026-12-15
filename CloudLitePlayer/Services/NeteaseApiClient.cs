@@ -81,12 +81,10 @@ public partial class NeteaseApiClient : IDisposable
         ApplyPcIdentity(_cookies);
     }
 
-    private static HttpClientHandler CreateHandler() => new()
-    {
-        UseCookies = false,
-        AllowAutoRedirect = false,
-        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
-    };
+    private static HttpMessageHandler CreateHandler() => ProxyFallbackHttpHandler.Create(
+        cookies: null,
+        allowAutoRedirect: false,
+        decompression: DecompressionMethods.GZip | DecompressionMethods.Deflate);
 
     private static void AddCookie(CookieContainer cookies, string name, string value) =>
         cookies.Add(new Cookie(name, value, "/", ".music.163.com"));
@@ -1335,6 +1333,17 @@ public partial class NeteaseApiClient : IDisposable
         return (tracks, Math.Max(total, tracks.Count), used, capacity);
     }
 
+    private static string ReadStringFlexible(JsonElement el, string prop)
+    {
+        if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(prop, out var v)) return string.Empty;
+        return v.ValueKind switch
+        {
+            JsonValueKind.String => v.GetString() ?? string.Empty,
+            JsonValueKind.Number => v.GetRawText(),
+            _ => string.Empty
+        };
+    }
+
     public async Task<bool> ToggleCollectAlbumAsync(long albumId, bool collect, CancellationToken ct = default)
     {
         if (!CurrentUser.IsLoggedIn || albumId <= 0)
@@ -1605,7 +1614,7 @@ public partial class NeteaseApiClient : IDisposable
                 using var document = useEapi
                     ? await PostEApiAsync("/api/song/enhance/player/url/v1", payload, ct)
                     : await PostCheckedWeApiAsync("/weapi/song/enhance/player/url/v1", payload, ct);
-                var result = ExtractSongUrl(document.RootElement, songId, requestedBitrate, out var locked);
+                var result = ExtractSongUrl(document.RootElement, songId, out var locked);
                 // A preview means this song is locked; changing tiers cannot unlock it.
                 if (locked) return (null, null, 0);
                 if (!string.IsNullOrEmpty(result.Url)) return result;
@@ -1613,7 +1622,7 @@ public partial class NeteaseApiClient : IDisposable
             catch (Exception error) when (CanTryAnotherSongEndpoint(error, ct)) { }
         }
 
-        foreach (var bitrate in new[] { 999000, 320000, 192000, 128000 }.Where(value => value <= requestedBitrate))
+        foreach (var bitrate in new[] { 999000, 320000, 192000, 128000 })
         {
             ct.ThrowIfCancellationRequested();
             try
@@ -1622,7 +1631,7 @@ public partial class NeteaseApiClient : IDisposable
                 {
                     ids = $"[{songId}]", br = bitrate
                 }, ct);
-                var result = ExtractSongUrl(document.RootElement, songId, requestedBitrate, out var locked);
+                var result = ExtractSongUrl(document.RootElement, songId, out var locked);
                 if (locked) return (null, null, 0);
                 if (!string.IsNullOrEmpty(result.Url)) return result;
             }
@@ -1647,7 +1656,7 @@ public partial class NeteaseApiClient : IDisposable
         var completed = false;
         try
         {
-            var tempDir = Path.Combine(Path.GetTempPath(), "CloudLitePlayer");
+            var tempDir = AppSettingsService.ActiveAudioTempCacheDir;
             Directory.CreateDirectory(tempDir);
             var threshold = DateTime.UtcNow - TimeSpan.FromMinutes(30);
             foreach (var old in Directory.GetFiles(tempDir, "stream_*"))
@@ -1685,7 +1694,7 @@ public partial class NeteaseApiClient : IDisposable
         }
     }
 
-    private static (string? Url, string? Level, long Size) ExtractSongUrl(JsonElement root, long songId, int maximumBitrate, out bool locked)
+    private static (string? Url, string? Level, long Size) ExtractSongUrl(JsonElement root, long songId, out bool locked)
     {
         locked = false;
         if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
@@ -1706,7 +1715,6 @@ public partial class NeteaseApiClient : IDisposable
                     continue;
                 }
                 var bitrate = ReadInt(item, "br");
-                if (maximumBitrate < 999000 && bitrate > maximumBitrate) continue;
                 var url = item.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
                 var level = item.TryGetProperty("level", out var l) && l.ValueKind == JsonValueKind.String ? l.GetString() : null;
                 var size = CloudNumber(item, "size") ?? 0;
@@ -1719,7 +1727,7 @@ public partial class NeteaseApiClient : IDisposable
         return (null, null, 0);
     }
 
-    public async Task<bool> ScrobbleTrackAsync(long songId, long sourceId, int playedSeconds, CancellationToken ct = default)
+    public async Task<bool> ScrobbleTrackAsync(long songId, long sourceId, int playedSeconds, string endReason = "playend", CancellationToken ct = default)
     {
         if (!CurrentUser.IsLoggedIn || songId <= 0 || playedSeconds < 10)
             return false;
@@ -1734,13 +1742,16 @@ public partial class NeteaseApiClient : IDisposable
                     json = new
                     {
                         download = 0,
-                        end = "playend",
+                        end = string.IsNullOrWhiteSpace(endReason) ? "playend" : endReason,
                         id = songId,
                         sourceId = sourceId > 0 ? sourceId.ToString() : "",
                         time = playedSeconds,
                         type = "song",
                         wifi = 0,
-                        source = "list"
+                        source = "list",
+                        mainsite = 1,
+                        mainsiteWeb = 1,
+                        content = ""
                     }
                 }
             };
@@ -1759,22 +1770,33 @@ public partial class NeteaseApiClient : IDisposable
     {
         try
         {
-            using var doc = await PostCheckedWeApiAsync("/weapi/song/lyric", new
+            using var doc = await PostCheckedWeApiAsync("/weapi/song/lyric/v1", new
             {
                 id = songId,
                 lv = -1,
                 kv = -1,
-                tv = -1
+                tv = -1,
+                rv = -1,
+                yv = -1,
+                ytv = -1,
+                yrv = -1,
+                cp = false
             }, ct);
 
             string? lrc = null;
             string? tlyric = null;
+            string? romalrc = null;
+            string? yrc = null;
             if (doc.RootElement.TryGetProperty("lrc", out var lrcObj) && lrcObj.TryGetProperty("lyric", out var lEl))
                 lrc = lEl.GetString();
             if (doc.RootElement.TryGetProperty("tlyric", out var tObj) && tObj.TryGetProperty("lyric", out var tEl))
                 tlyric = tEl.GetString();
+            if (doc.RootElement.TryGetProperty("romalrc", out var rObj) && rObj.TryGetProperty("lyric", out var rEl))
+                romalrc = rEl.GetString();
+            if (doc.RootElement.TryGetProperty("yrc", out var yObj) && yObj.TryGetProperty("lyric", out var yEl))
+                yrc = yEl.GetString();
 
-            return LrcParser.Parse(lrc, tlyric);
+            return LrcParser.Parse(lrc, tlyric, romalrc, yrc);
         }
         catch (Exception error) when (CanIgnoreEndpointError(error, ct))
         {

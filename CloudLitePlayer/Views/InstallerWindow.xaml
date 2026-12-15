@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="PureTune 安装与更新"
         Icon="/Assets/app.ico"
-        Width="440" Height="320"
+        Width="440" Height="348"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -12,6 +12,7 @@
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType"
+        TextOptions.TextHintingMode="Fixed"
         ResizeMode="NoResize">
     <Grid Margin="12">
         <Border CornerRadius="20" Background="#F6101018" CacheMode="BitmapCache" IsHitTestVisible="False">
@@ -79,6 +80,10 @@
                                 Click="BrowseBtn_Click"/>
                     </Grid>
                 </Border>
+
+                <CheckBox x:Name="CreateDesktopShortcutCheck" IsChecked="True" Margin="2,12,0,0"
+                          Foreground="#D8FFFFFF" FontSize="12" VerticalContentAlignment="Center" Cursor="Hand"
+                          Content="创建 / 覆盖桌面快捷方式（PureTune）"/>
             </StackPanel>
 
             <!-- Progress / Status -->

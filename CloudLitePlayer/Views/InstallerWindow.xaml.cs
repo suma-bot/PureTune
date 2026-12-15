@@ -105,6 +105,8 @@ public partial class InstallerWindow : Window
     {
         ActionBtn.IsEnabled = false;
         BrowseBtn.IsEnabled = false;
+        if (CreateDesktopShortcutCheck != null) CreateDesktopShortcutCheck.IsEnabled = false;
+        bool createDesktopShortcut = CreateDesktopShortcutCheck?.IsChecked != false;
         try
         {
             int selfPid = Environment.ProcessId;
@@ -159,7 +161,7 @@ public partial class InstallerWindow : Window
             catch { }
 
             // 3. Create / overwrite Desktop & Start Menu shortcuts (and clean up any legacy shortcut)
-            SetProgress(0.85, "正在更新桌面与开始菜单快捷方式...");
+            SetProgress(0.85, createDesktopShortcut ? "正在创建/覆盖桌面与开始菜单快捷方式..." : "正在更新开始菜单快捷方式...");
             await Task.Run(() =>
             {
                 var desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
@@ -168,11 +170,13 @@ public partial class InstallerWindow : Window
                 var desktopLnk = Path.Combine(desktopDir, "PureTune.lnk");
                 var startMenuLnk = Path.Combine(startMenuDir, "PureTune.lnk");
 
-                CreateShortcut(desktopLnk, _targetExe, _installDir, "PureTune 轻量原生桌面音乐播放器");
+                if (createDesktopShortcut)
+                    CreateShortcut(desktopLnk, _targetExe, _installDir, "PureTune 轻量原生桌面音乐播放器");
                 CreateShortcut(startMenuLnk, _targetExe, _installDir, "PureTune 轻量原生桌面音乐播放器");
 
                 try { File.Delete(Path.Combine(desktopDir, "CloudLite Music.lnk")); } catch { }
                 try { File.Delete(Path.Combine(startMenuDir, "CloudLite Music.lnk")); } catch { }
+                try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
             });
 
             SetProgress(1.0, _isUpgrade ? "更新完成！正在启动最新版本..." : "安装完成！正在启动 PureTune...");
@@ -192,6 +196,7 @@ public partial class InstallerWindow : Window
             StatusText.Text = $"安装/更新失败：{ex.Message}";
             ActionBtn.IsEnabled = true;
             BrowseBtn.IsEnabled = true;
+            if (CreateDesktopShortcutCheck != null) CreateDesktopShortcutCheck.IsEnabled = true;
             ActionBtnText.Text = "重试";
         }
     }
@@ -202,10 +207,19 @@ public partial class InstallerWindow : Window
         ProgressFill.Width = Math.Max(0, 364 * Math.Clamp(ratio, 0.0, 1.0));
     }
 
+    [DllImport("shell32.dll")]
+    private static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
     private static void CreateShortcut(string shortcutPath, string targetPath, string workingDir, string description)
     {
         try
         {
+            if (File.Exists(shortcutPath))
+            {
+                try { File.SetAttributes(shortcutPath, FileAttributes.Normal); } catch { }
+                try { File.Delete(shortcutPath); } catch { }
+            }
+
             var shellType = Type.GetTypeFromProgID("WScript.Shell");
             if (shellType == null) return;
             dynamic? shell = Activator.CreateInstance(shellType);

@@ -11,7 +11,12 @@
     <Compile Include="Program.cs" />
     <Compile Include="../../CloudLitePlayer/Services/AudioCompatibilityBuffer.cs" Link="Source/AudioCompatibilityBuffer.cs" />
     <Compile Include="../../CloudLitePlayer/Models/MusicModels.cs" Link="Source/MusicModels.cs" />
+    <Compile Include="../../CloudLitePlayer/Models/TrackKey.cs" Link="Source/TrackKey.cs" />
     <Compile Include="../../CloudLitePlayer/Services/AppPaths.cs" Link="Source/AppPaths.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/AppSettingsService.cs" Link="Source/AppSettingsService.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/DiagnosticLogger.cs" Link="Source/DiagnosticLogger.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/NeteaseAudioUrlPolicy.cs" Link="Source/NeteaseAudioUrlPolicy.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/ProxyFallbackHttpHandler.cs" Link="Source/ProxyFallbackHttpHandler.cs" />
     <Compile Include="../../CloudLitePlayer/Services/NeteaseApiClient.cs" Link="Source/NeteaseApiClient.cs" />
     <Compile Include="../../CloudLitePlayer/Services/NeteaseCloudDrive.cs" Link="Source/NeteaseCloudDrive.cs" />
     <Compile Include="../../CloudLitePlayer/Services/NeteaseCrypto.cs" Link="Source/NeteaseCrypto.cs" />

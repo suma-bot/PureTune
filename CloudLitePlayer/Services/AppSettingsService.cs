@@ -7,7 +7,7 @@ namespace CloudLitePlayer.Services;
 
 public class AppSettings
 {
-    public const string CurrentAppVersion = "1.3.0";
+    public const string CurrentAppVersion = "1.4.0";
 
     public string LastSeenVersion { get; set; } = string.Empty;
     // RosePaper (默认绯红浅白), Porcelain, WarmSand, Carbon, PureBlack, Dynamic
@@ -17,15 +17,22 @@ public class AppSettings
     // 全局液态毛玻璃画质档位："Off"（关 - 极速） / "Standard"（标准 - 默认） / "High"（强 - 实时液态折射）
     public string GlassIntensity { get; set; } = "Standard";
     public bool GlassQualityUserCustomized { get; set; } = false;
+    // 毛玻璃遮罩不透明度系数（0.20 ~ 1.00，默认 1.00）
+    public double GlassOpacity { get; set; } = 1.0;
+    // 是否将当前播放歌曲的封面氛围色模糊透出到主页背景与玻璃面板（默认开启）
+    public bool CoverAmbientOnHome { get; set; } = true;
     public bool EnableAmbientMotion { get; set; } = true;
     public bool IsSidebarCollapsed { get; set; } = false;
     public bool EnableCoverRhythm { get; set; } = true;
     public bool EnableLyricsVisualizer { get; set; } = true;
     public bool EnableLyricBlur { get; set; } = true;
     public bool CloseToTray { get; set; } = true;
+    public bool EnableWordByWordLyrics { get; set; } = true;
     public bool AutoHideImmersiveControls { get; set; } = true;
     public bool AutoHideOnLyricsPage { get; set; } = true;
     public bool AutoHideOnCoverFocusPage { get; set; } = true;
+    // 临时音频缓冲目录（留空则使用系统默认 %TEMP%\CloudLitePlayer；仅作临时缓冲，退出自动清理）
+    public string CustomTempCacheDir { get; set; } = string.Empty;
     public bool UltraLowMemoryMode { get; set; } = false;
     // 0 = 垂直同步（自动匹配显示器原生刷新率），或固定档位 30 / 60 / 120
     public int TargetFps { get; set; } = 0;
@@ -43,12 +50,18 @@ public class AppSettings
     public int LastPlayMode { get; set; } = 0;
     public AudioQuality Quality { get; set; } = AudioQuality.ExHigh;
     public AudioQuality QQQuality { get; set; } = AudioQuality.ExHigh;
+    // 记忆上次使用的音源账号："Netease" 或 "QQ"
+    public string LastMusicSource { get; set; } = "Netease";
+    public string PreferredAudioDeviceName { get; set; } = string.Empty;
     public bool ShowLyricsTranslation { get; set; } = true;
+    public bool ShowLyricsRomaji { get; set; } = false;
 
     // 桌面顶层歌词设置（特调版默认最小化自动开启；标准版默认关闭）
     public bool? DesktopLyricsOnMinimize { get; set; }
     // 鼠标穿透模式（开启后悬停不显示任何按钮/背板，鼠标直接穿透点击底层应用）
     public bool DesktopLyricsClickThrough { get; set; } = false;
+    // 桌面歌词是否全局置顶（关闭后不会全局覆盖其他窗口或游戏）
+    public bool DesktopLyricsTopmost { get; set; } = true;
     // "Immersive"（歌词页滚动多行模式）或 "Classic"（传统单行模式）
     public string DesktopLyricsStyle { get; set; } = "Immersive";
     public double DesktopLyricsFontSize { get; set; } = 26.0;
@@ -60,12 +73,21 @@ public class AppSettings
     public double DesktopLyricsImmersiveHeight { get; set; } = 360.0;
     public double? DesktopLyricsLeft { get; set; }
     public double? DesktopLyricsTop { get; set; }
+
+    // 其余字段均为值类型或字符串。后台序列化只读快照，不访问 UI 线程正在修改的对象。
+    internal AppSettings Snapshot()
+    {
+        var snapshot = (AppSettings)MemberwiseClone();
+        snapshot.LastTrack = LastTrack?.Snapshot();
+        return snapshot;
+    }
 }
 
 /// <summary>用于持久化“上次播放曲目”的精简快照（JSON 体积 < 400B）。</summary>
 public class SavedTrackSnapshot
 {
     public long Id { get; set; }
+    public long CloudSongId { get; set; }
     public MusicSource Source { get; set; } = MusicSource.Netease;
     public long CloudOwnerId { get; set; }
     public string ExternalId { get; set; } = string.Empty;
@@ -82,9 +104,12 @@ public class SavedTrackSnapshot
     public long DurationMs { get; set; }
     public int Fee { get; set; }
 
+    internal SavedTrackSnapshot Snapshot() => (SavedTrackSnapshot)MemberwiseClone();
+
     public static SavedTrackSnapshot FromTrack(TrackItem t) => new()
     {
         Id = t.Id,
+        CloudSongId = t.CloudSongId,
         Source = t.Source,
         CloudOwnerId = t.CloudOwnerId,
         ExternalId = t.ExternalId,
@@ -105,6 +130,7 @@ public class SavedTrackSnapshot
     public TrackItem ToTrackItem() => new()
     {
         Id = Id,
+        CloudSongId = CloudSongId,
         Source = Source,
         CloudOwnerId = CloudOwnerId,
         ExternalId = ExternalId,
@@ -133,6 +159,68 @@ public static class AppSettingsService
 {
     private static readonly string SettingsPath = Path.Combine(AppPaths.DataDirectory, "settings.json");
 
+    public static string DefaultAudioTempCacheDir =>
+        Path.Combine(Path.GetTempPath(), "CloudLitePlayer");
+
+    private static volatile string _activeAudioTempCacheDir =
+        Path.Combine(Path.GetTempPath(), "CloudLitePlayer");
+
+    /// <summary>当前生效的临时音频缓冲目录（始终保证可写；退出软件时自动清空全部 stream_* 临时文件）。</summary>
+    public static string ActiveAudioTempCacheDir => _activeAudioTempCacheDir;
+
+    public static string SetActiveAudioTempCacheDir(string? customDir)
+    {
+        if (!string.IsNullOrWhiteSpace(customDir))
+        {
+            try
+            {
+                string full = Path.GetFullPath(customDir.Trim());
+                Directory.CreateDirectory(full);
+                _activeAudioTempCacheDir = full;
+                return full;
+            }
+            catch { }
+        }
+        _activeAudioTempCacheDir = DefaultAudioTempCacheDir;
+        try { Directory.CreateDirectory(_activeAudioTempCacheDir); } catch { }
+        return _activeAudioTempCacheDir;
+    }
+
+    /// <summary>
+    /// 清理临时音频缓冲目录中的 stream_* 临时文件（同时扫默认目录与自定义目录）。
+    /// 正在播放中被锁定的文件安全跳过，绝不抛出异常或中断播放。
+    /// </summary>
+    public static int CleanupAllStreamTempFiles(string? customDir = null)
+    {
+        int removed = 0;
+        var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { DefaultAudioTempCacheDir };
+        if (!string.IsNullOrWhiteSpace(customDir))
+        {
+            try { dirs.Add(Path.GetFullPath(customDir.Trim())); } catch { }
+        }
+        if (!string.IsNullOrWhiteSpace(_activeAudioTempCacheDir))
+            dirs.Add(_activeAudioTempCacheDir);
+
+        foreach (var dir in dirs)
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) continue;
+                foreach (var f in Directory.GetFiles(dir, "stream_*"))
+                {
+                    try
+                    {
+                        File.Delete(f);
+                        removed++;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+        return removed;
+    }
+
     public static AppSettings Load()
     {
         try
@@ -147,45 +235,65 @@ public static class AppSettingsService
         return new AppSettings();
     }
 
-    private static readonly object _saveLock = new();
+    private static readonly object SaveLock = new();
+    private static readonly object PendingLock = new();
+    private static AppSettings? _pendingSettings;
+    private static bool _writerRunning;
 
     public static void Save(AppSettings settings)
     {
-        try
+        lock (SaveLock)
         {
-            string json = JsonSerializer.Serialize(settings);
-            lock (_saveLock)
-            {
-                var dir = Path.GetDirectoryName(SettingsPath);
-                if (!string.IsNullOrEmpty(dir))
-                    Directory.CreateDirectory(dir);
-                File.WriteAllText(SettingsPath, json);
-            }
+            // 退出时的同步保存优先，旧的排队快照不得覆盖它。
+            lock (PendingLock) _pendingSettings = null;
+            WriteSettings(settings);
         }
-        catch { }
     }
 
     public static void SaveAsync(AppSettings settings)
     {
+        lock (PendingLock)
+        {
+            _pendingSettings = settings.Snapshot();
+            if (_writerRunning) return;
+            _writerRunning = true;
+        }
+        _ = Task.Run(() =>
+        {
+            while (true)
+            {
+                lock (SaveLock)
+                {
+                    AppSettings next;
+                    lock (PendingLock)
+                    {
+                        if (_pendingSettings == null)
+                        {
+                            _writerRunning = false;
+                            return;
+                        }
+                        next = _pendingSettings;
+                        _pendingSettings = null;
+                    }
+                    WriteSettings(next);
+                }
+            }
+        });
+    }
+
+    private static void WriteSettings(AppSettings settings)
+    {
+        string staging = SettingsPath + ".tmp";
         try
         {
-            string json = JsonSerializer.Serialize(settings);
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    lock (_saveLock)
-                    {
-                        var dir = Path.GetDirectoryName(SettingsPath);
-                        if (!string.IsNullOrEmpty(dir))
-                            Directory.CreateDirectory(dir);
-                        File.WriteAllText(SettingsPath, json);
-                    }
-                }
-                catch { }
-            });
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+            File.WriteAllBytes(staging, JsonSerializer.SerializeToUtf8Bytes(settings));
+            File.Move(staging, SettingsPath, overwrite: true);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            DiagnosticLogger.Warn("Settings", ex.GetType().Name);
+        }
     }
 
     private static readonly string LastQueuePath = Path.Combine(AppPaths.DataDirectory, "last_queue.json");
@@ -373,6 +481,72 @@ public static class AppSettingsService
         public uint dmReserved2;
         public uint dmPanningWidth;
         public uint dmPanningHeight;
+    }
+
+    private const string StartupRunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string StartupValueName = "PureTune";
+
+    /// <summary>读取 Windows 注册表 HKCU\...\Run 中实际的开机自启状态。</summary>
+    public static bool IsLaunchAtStartupEnabled()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(StartupRunKeyPath, writable: false);
+            return !string.IsNullOrWhiteSpace(key?.GetValue(StartupValueName) as string);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>读取 Windows 注册表 HKCU\...\Run 中实际的是否静默自启状态（带 --silent 参数）。</summary>
+    public static bool IsLaunchAtStartupSilent()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(StartupRunKeyPath, writable: false);
+            var val = key?.GetValue(StartupValueName) as string;
+            return !string.IsNullOrWhiteSpace(val) &&
+                   val.Contains("--silent", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>开启或关闭开机自启（关闭时彻底删除注册表项，并校验结果）。</summary>
+    public static bool SetLaunchAtStartup(bool enabled, bool silent = false)
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(StartupRunKeyPath, writable: true)
+                ?? Microsoft.Win32.Registry.CurrentUser.CreateSubKey(StartupRunKeyPath, writable: true);
+            if (key == null)
+                return false;
+
+            if (enabled)
+            {
+                string? exePath = Environment.ProcessPath;
+                if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+                    return false;
+                string cmd = silent ? $"\"{exePath}\" --silent" : $"\"{exePath}\"";
+                key.SetValue(StartupValueName, cmd);
+                key.DeleteValue("CloudLitePlayer", throwOnMissingValue: false);
+                return IsLaunchAtStartupEnabled() && (IsLaunchAtStartupSilent() == silent);
+            }
+            else
+            {
+                key.DeleteValue(StartupValueName, throwOnMissingValue: false);
+                key.DeleteValue("CloudLitePlayer", throwOnMissingValue: false);
+                return !IsLaunchAtStartupEnabled();
+            }
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]

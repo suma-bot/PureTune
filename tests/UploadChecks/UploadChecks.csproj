@@ -11,10 +11,12 @@
     <Compile Include="../../CloudLitePlayer/Models/TrackKey.cs" Link="Models/TrackKey.cs" />
     <Compile Include="../../CloudLitePlayer/Services/AudioCompatibilityBuffer.cs" Link="Services/AudioCompatibilityBuffer.cs" />
     <Compile Include="../../CloudLitePlayer/Services/AppPaths.cs" Link="Services/AppPaths.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/AppSettingsService.cs" Link="Services/AppSettingsService.cs" />
     <Compile Include="../../CloudLitePlayer/Services/LrcParser.cs" Link="Services/LrcParser.cs" />
     <Compile Include="../../CloudLitePlayer/Services/LyricTimeline.cs" Link="Services/LyricTimeline.cs" />
     <Compile Include="../../CloudLitePlayer/Services/NeteaseCrypto.cs" Link="Services/NeteaseCrypto.cs" />
     <Compile Include="../../CloudLitePlayer/Services/NeteaseAudioUrlPolicy.cs" Link="Services/NeteaseAudioUrlPolicy.cs" />
+    <Compile Include="../../CloudLitePlayer/Services/ProxyFallbackHttpHandler.cs" Link="Services/ProxyFallbackHttpHandler.cs" />
     <Compile Include="../../CloudLitePlayer/Services/DiagnosticLogger.cs" Link="Services/DiagnosticLogger.cs" />
     <Compile Include="../../CloudLitePlayer/Services/NeteaseApiClient.cs" Link="Services/NeteaseApiClient.cs" />
     <Compile Include="../../CloudLitePlayer/Services/NeteaseCloudDrive.cs" Link="Services/NeteaseCloudDrive.cs" />

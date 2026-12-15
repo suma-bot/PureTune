@@ -10,7 +10,9 @@ namespace ManagedBass
     [Flags] public enum SyncFlags { End = 1, Mixtime = 2 }
     public enum PositionFlags { Bytes }
     public enum DataFlags { FFT256 }
-    public enum ChannelAttribute { Volume }
+    public enum ChannelAttribute { Volume, MixerLatency }
+    public enum PlaybackState { Playing }
+    public readonly record struct DeviceInfo(string Name, bool IsEnabled, bool IsDefault, string? Driver = null);
     public delegate void SyncProcedure(int syncHandle, int channel, int data, IntPtr user);
 
     public static class Bass
@@ -29,6 +31,15 @@ namespace ManagedBass
         public static string NetAgent { get; set; } = "";
         public static int Version => 1;
         public static bool Configure(Configuration option, int value) => true;
+        public static int CurrentDevice { get; set; } = 1;
+        public static int DeviceCount => 2;
+        public static bool GetDeviceInfo(int device, out DeviceInfo info)
+        {
+            info = new DeviceInfo("Test output", true, true);
+            return device == 1;
+        }
+        public static bool ChannelSetDevice(int handle, int device) => true;
+        public static PlaybackState ChannelIsActive(int handle) => PlaybackState.Playing;
         public static bool Init(int device, int rate, DeviceInitFlags flags) => true;
         public static int PluginLoad(string path) => 1;
         public static bool PluginFree(int handle) => true;
@@ -56,6 +67,7 @@ namespace ManagedBass
             return true;
         }
         public static bool StreamFree(int handle) { Freed[handle] = true; return true; }
+        public static bool Start() => true;
         public static bool Free() => true;
     }
 }
@@ -88,6 +100,17 @@ namespace ManagedBass.Mix
 
 namespace CloudLitePlayer.Services
 {
+    internal sealed class BassOutput
+    {
+        public bool IsExclusive { get; private set; }
+        public int Generation => 0;
+        public event Action<int>? DeviceChanged { add { } remove { } }
+        public static int FindAvailableDevice(string name, out string error) { error = ""; return 1; }
+        public bool Start(int device, int mixer) => IsExclusive = true;
+        public bool Close() { IsExclusive = false; return true; }
+        public bool ReadSpectrum(float[] data) => false;
+    }
+
     public static class DiagnosticLogger
     {
         public static void Info(string area, string message) { }

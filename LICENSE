@@ -19,13 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Third-Party Native Library Notice:
-This project uses BASS, BASSmix, and BASSFLAC native audio libraries
-(© Un4seen Developments Ltd., https://www.un4seen.com/).
-The MIT License above applies strictly to the source code written by i-han9
-and does NOT grant commercial rights to the BASS native libraries.
-BASS is free for non-commercial use only. For any commercial use, you must
-obtain a separate license directly from Un4seen Developments Ltd.

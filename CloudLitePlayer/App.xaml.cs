@@ -65,7 +65,11 @@ public partial class App : Application
 
         base.OnStartup(e);
 
-        Window startWindow = isInstallerMode ? new InstallerWindow() : new MainWindow();
+        bool startSilent = !isInstallerMode &&
+            e.Args.Any(a => a.Equals("--silent", StringComparison.OrdinalIgnoreCase) ||
+                            a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+
+        Window startWindow = isInstallerMode ? new InstallerWindow() : new MainWindow(startSilent);
         MainWindow = startWindow;
         startWindow.Show();
     }

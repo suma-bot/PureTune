@@ -2,9 +2,11 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        xmlns:local="clr-namespace:CloudLitePlayer"
         xmlns:helpers="clr-namespace:CloudLitePlayer.Helpers"
         xmlns:services="clr-namespace:CloudLitePlayer.Services"
         Title="PureTune"
+        FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
         Icon="Assets/app.ico"
         Width="1160" Height="740"
         MinWidth="920" MinHeight="600"
@@ -12,9 +14,9 @@
         Background="#09090D"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
-        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType"
-        TextOptions.TextHintingMode="Auto"
+        TextOptions.TextHintingMode="Fixed"
         RenderOptions.ClearTypeHint="Enabled"
         RenderOptions.BitmapScalingMode="Linear"
         StateChanged="Window_StateChanged"
@@ -121,7 +123,7 @@
             </DoubleAnimation>
         </Storyboard>
 
-        <!-- Apple Music Carousel Card Hover Highlight (Zero frozen ScaleTransform animation -> zero crash.log exceptions!) -->
+        <!-- Carousel Card Hover Highlight (Zero frozen ScaleTransform animation -> zero crash.log exceptions!) -->
         <Style x:Key="AppleCarouselCardStyle" TargetType="Border">
             <Setter Property="Opacity" Value="0.96"/>
             <Style.Triggers>
@@ -134,7 +136,7 @@
 
         <Style x:Key="LibraryNavStyle" TargetType="Button" BasedOn="{StaticResource NavButtonStyle}">
             <Setter Property="Height" Value="38"/>
-            <Setter Property="Margin" Value="10,1,10,1"/>
+            <Setter Property="Margin" Value="8,1,10,1"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Foreground" Value="{DynamicResource ThemeTextPrimary}"/>
@@ -169,7 +171,7 @@
                     </Grid.Clip>
                     <Border Background="{DynamicResource ThemeSurfaceBrush}">
                         <Image helpers:AsyncImage.DecodeSize="220" helpers:AsyncImage.Url="{Binding CoverUrl}"
-                               Stretch="UniformToFill" RenderOptions.BitmapScalingMode="Linear"/>
+                               Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                     </Border>
                     <!-- Delicate 1px inner glass edge -->
                     <Border CornerRadius="22" BorderBrush="#28FFFFFF" BorderThickness="1" IsHitTestVisible="False"/>
@@ -207,9 +209,10 @@
                         <RectangleGeometry Rect="0,0,32,32" RadiusX="8" RadiusY="8"/>
                     </Border.Clip>
                     <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding CoverUrl}"
-                           Stretch="UniformToFill" RenderOptions.BitmapScalingMode="LowQuality"/>
+                           Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                 </Border>
-                <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                <StackPanel Grid.Column="2" VerticalAlignment="Center"
+                            Opacity="{Binding Path=(local:MainWindow.LibraryTextOpacity), RelativeSource={RelativeSource AncestorType=ListBox}}">
                     <TextBlock Text="{Binding Name}" FontSize="12.5" Foreground="{DynamicResource ThemeTextPrimary}"
                                TextTrimming="CharacterEllipsis"/>
                     <TextBlock Text="{Binding TrackCount, StringFormat={}{0} 首}" FontSize="10.5"
@@ -257,8 +260,9 @@
         <!-- Sidebar Playlist Item Style (Matches Top Nav Active Pill + Left Crimson Bar, Zero Bold Text) -->
         <Style x:Key="PlaylistListItemStyle" TargetType="ListBoxItem">
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Height" Value="44"/>
             <Setter Property="Padding" Value="0"/>
-            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="Margin" Value="0,2"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
@@ -273,7 +277,7 @@
                                         Background="{DynamicResource ThemeAccentBrush}"
                                         HorizontalAlignment="Left" VerticalAlignment="Center"
                                         Margin="3,0,0,0" Opacity="0" IsHitTestVisible="False"/>
-                                <ContentPresenter Margin="12,7,10,7"/>
+                                <ContentPresenter Margin="10,6,10,6"/>
                             </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -336,7 +340,7 @@
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
-                        <!-- Apple Music Full-Width Editorial Hero Header (MaxWidth=1320 centered, 188x188 Cover + Ambient Tint + Aligned Action/Search Row) -->
+                        <!-- Full-Width Editorial Hero Header (MaxWidth=1320 centered, 188x188 Cover + Ambient Tint + Aligned Action/Search Row) -->
                         <Grid x:Name="TrackHeaderPanel" Grid.Row="0" MaxWidth="1320" Margin="284,46,24,14" Visibility="Collapsed">
                             <!-- Ultra-subtle 7% dominant cover ambient wash fading smoothly into the list -->
                             <Border x:Name="PlaylistHeaderAmbientBg" CornerRadius="20" Margin="-8,-10,-8,-6" IsHitTestVisible="False">
@@ -358,9 +362,13 @@
                                     <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
 
-                                <!-- Playlist Hero Artwork (188x188, True iOS R-Corner GPU Clip) -->
+                                <!-- Playlist Hero Artwork (188x188, True R-Corner GPU Clip) -->
                                 <Border x:Name="HeroCoverBorder" Grid.Column="0" Width="188" Height="188" CornerRadius="18"
-                                        Background="{DynamicResource ThemeSurfaceBrush}" Margin="0,0,28,0" Visibility="Collapsed">
+                                        Background="{DynamicResource ThemeSurfaceBrush}" Margin="0,0,28,0" Visibility="Collapsed"
+                                        RenderTransformOrigin="0.5,0.5">
+                                    <Border.RenderTransform>
+                                        <ScaleTransform x:Name="HeroCoverScale" ScaleX="1" ScaleY="1"/>
+                                    </Border.RenderTransform>
                                     <Border.Clip>
                                         <RectangleGeometry Rect="0,0,188,188" RadiusX="18" RadiusY="18"/>
                                     </Border.Clip>
@@ -368,7 +376,10 @@
                                 </Border>
 
                                 <!-- Track details and actions beside the cover; compact when there is no artwork. -->
-                                <Grid Grid.Column="1">
+                                <Grid x:Name="TrackHeaderInfoGrid" Grid.Column="1">
+                                    <Grid.RenderTransform>
+                                        <TranslateTransform x:Name="TrackHeaderInfoTranslate" Y="0"/>
+                                    </Grid.RenderTransform>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto"/>
                                         <RowDefinition Height="*"/>
@@ -443,6 +454,18 @@
                                                     FontSize="12.5" FontWeight="SemiBold"
                                                     Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeTextPrimary}"
                                                     Style="{StaticResource IconButtonStyle}" Click="BatchSelectBtn_Click"/>
+                                            <Button x:Name="LocalAddFilesBtn" Margin="0,0,8,4" Padding="12,7" Visibility="Collapsed"
+                                                    Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeTextPrimary}"
+                                                    ToolTip="导入本地无加密音频（MP3 / FLAC / WAV / M4A / AAC / OGG / OPUS）"
+                                                    Style="{StaticResource IconButtonStyle}" Click="LocalAddFiles_Click">
+                                                <TextBlock Text="＋ 添加文件" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            </Button>
+                                            <Button x:Name="LocalAddFolderBtn" Margin="0,0,8,4" Padding="12,7" Visibility="Collapsed"
+                                                    Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeTextPrimary}"
+                                                    ToolTip="扫描文件夹中的本地开放格式音频"
+                                                    Style="{StaticResource IconButtonStyle}" Click="LocalAddFolder_Click">
+                                                <TextBlock Text="＋ 添加文件夹" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            </Button>
                                         </WrapPanel>
 
                                         <!-- In-Playlist Instant Search Box (Hidden on Search Results page) -->
@@ -497,7 +520,7 @@
                             </Grid>
                         </Grid>
 
-                    <!-- Rich Apple Music Discover Home (Full-bleed viewport: Padding=0 on ScrollViewer so cards visibly scroll behind BOTH left sidebar & bottom pill!) -->
+                    <!-- Rich Discover Home (Full-bleed viewport: Padding=0 on ScrollViewer so cards visibly scroll behind BOTH left sidebar & bottom pill!) -->
                     <ScrollViewer x:Name="DiscoverView" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0">
                         <StackPanel Margin="292,50,24,116">
                             <!-- Personalized Date & Greeting -->
@@ -591,7 +614,7 @@
                                                         </Grid.Clip>
                                                         <Border Background="{DynamicResource ThemeSurfaceBrush}">
                                                             <Image helpers:AsyncImage.DecodeSize="200" helpers:AsyncImage.Url="{Binding CoverUrl}"
-                                                                   Stretch="UniformToFill" RenderOptions.BitmapScalingMode="Linear"/>
+                                                                   Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                                         </Border>
                                                         <Border CornerRadius="20" BorderBrush="#28FFFFFF" BorderThickness="1" IsHitTestVisible="False"/>
                                                         <Border x:Name="CoverHoverOverlay" CornerRadius="20" Background="#10FFFFFF"
@@ -644,7 +667,7 @@
                                                         <RectangleGeometry Rect="0,0,44,44" RadiusX="9" RadiusY="9"/>
                                                     </Border.Clip>
                                                     <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding CoverUrl}"
-                                                           Stretch="UniformToFill"/>
+                                                           Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                                 </Border>
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0">
                                                     <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
@@ -801,7 +824,7 @@
                                                                 <RectangleGeometry Rect="0,0,38,38" RadiusX="9" RadiusY="9"/>
                                                             </Border.Clip>
                                                             <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding CoverUrl}"
-                                                                   Stretch="UniformToFill"/>
+                                                                   Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                                         </Border>
                                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0,2,0">
                                                             <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold"
@@ -840,7 +863,7 @@
                                                 </Grid.Clip>
                                                 <Border Background="{DynamicResource ThemeSurfaceBrush}">
                                                     <Image helpers:AsyncImage.DecodeSize="200" helpers:AsyncImage.Url="{Binding CoverUrl}"
-                                                           Stretch="UniformToFill" RenderOptions.BitmapScalingMode="Linear"/>
+                                                           Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                                 </Border>
                                                 <Border CornerRadius="20" BorderBrush="#28FFFFFF" BorderThickness="1" IsHitTestVisible="False"/>
                                                 <Border x:Name="CoverHoverOverlay" CornerRadius="20" Background="#10FFFFFF"
@@ -870,7 +893,7 @@
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <!-- Apple Music-Style Search Artist Cards Strip (Visible on Search Results) -->
+                        <!-- Search Artist Cards Strip (Visible on Search Results) -->
                         <StackPanel x:Name="SearchArtistsSection" Grid.Row="0" Visibility="Collapsed" Margin="10,0,10,14">
                             <StackPanel.RenderTransform>
                                 <TranslateTransform x:Name="SearchArtistsTranslate" Y="0"/>
@@ -903,7 +926,7 @@
                                                             <RectangleGeometry Rect="0,0,50,50" RadiusX="25" RadiusY="25"/>
                                                         </Border.Clip>
                                                         <Image helpers:AsyncImage.DecodeSize="128" helpers:AsyncImage.Url="{Binding AvatarUrl}"
-                                                               Stretch="UniformToFill"/>
+                                                               Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                                     </Border>
                                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,6,0">
                                                         <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold"
@@ -982,8 +1005,8 @@
                                  VirtualizingPanel.IsVirtualizing="True"
                                  VirtualizingPanel.VirtualizationMode="Recycling"
                                  VirtualizingPanel.ScrollUnit="Pixel"
-                                 VirtualizingPanel.CacheLength="2,2"
-                                 VirtualizingPanel.CacheLengthUnit="Page"
+                                 VirtualizingPanel.CacheLength="4,4"
+                                 VirtualizingPanel.CacheLengthUnit="Item"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  ScrollViewer.CanContentScroll="True"
                                  ItemContainerStyle="{StaticResource TrackListItemStyle}"
@@ -1063,7 +1086,7 @@
                                                     <Path Data="{StaticResource IconPlayGeometry}" Fill="{DynamicResource ThemeTextPrimary}"/>
                                                 </Viewbox>
 
-                                                <!-- Apple Music Animated 3-Bar Equalizer (Visible when IsPlaying == True) -->
+                                                <!-- Animated 3-Bar Equalizer (Visible when IsPlaying == True) -->
                                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Bottom" Height="13">
                                                     <StackPanel.Style>
                                                         <Style TargetType="StackPanel">
@@ -1149,7 +1172,7 @@
                                                     <Path Width="14" Height="16" Stretch="Uniform" Stroke="{DynamicResource ThemeTextSecondary}" StrokeThickness="1.6"
                                                           StrokeStartLineCap="Round" StrokeLineJoin="Round" Data="M16,3 L7,5 V16 M16,3 V14 M7,15 A2.5,2 0 1 0 7,16 M16,13 A2.5,2 0 1 0 16,14"/>
                                                     <Image helpers:AsyncImage.DecodeSize="72" helpers:AsyncImage.Url="{Binding CoverUrl}"
-                                                           Stretch="UniformToFill" RenderOptions.BitmapScalingMode="LowQuality"/>
+                                                           Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                                 </Grid>
                                             </Border>
                                             <Grid Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center">
@@ -1269,14 +1292,16 @@
                                                               Fill="{DynamicResource ThemeIconFill}"/>
                                                     </Canvas>
                                                 </Button>
-                                                <!-- Add to Playlist (Delicate 1.35px thin-stroke plus) -->
-                                                <Button Width="24" Height="24" Margin="3,0,4,0" ToolTip="收藏到歌单" Tag="{Binding}"
+                                                <!-- Add to Playlist (Unified Playlist + Plus icon matching Bottom Control Bar) -->
+                                                <Button Width="26" Height="26" Margin="2,0,3,0" ToolTip="收藏到歌单" Tag="{Binding}"
                                                         Style="{StaticResource IconButtonStyle}" Click="RowAddToPlaylistBtn_Click">
-                                                    <Canvas Width="14" Height="14">
-                                                        <Path Data="M 7,3 L 7,11 M 3,7 L 11,7"
-                                                              Stroke="{DynamicResource ThemeIconFill}" StrokeThickness="1.35"
-                                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                                    </Canvas>
+                                                    <Viewbox Width="13.5" Height="13.5">
+                                                        <Canvas Width="24" Height="24">
+                                                            <Path Data="M4,6.5 H16 M4,12 H12 M4,17.5 H11 M17.5,12 V20 M13.5,16 H21.5"
+                                                                  Stroke="{DynamicResource ThemeIconFill}" StrokeThickness="2"
+                                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                        </Canvas>
+                                                    </Viewbox>
                                                 </Button>
                                             </StackPanel>
                                             <!-- Like / Heart -->
@@ -1320,6 +1345,45 @@
                             <TextBlock x:Name="LibraryNoticeText" Margin="0,6,0,0" FontSize="13" TextWrapping="Wrap" MaxWidth="520"
                                        HorizontalAlignment="Left" Foreground="{DynamicResource ThemeTextSecondary}"/>
                         </StackPanel>
+
+                        <!-- Floating Circular Crosshair FAB: Locate Current Playing Song (Bottom-Right of TrackListView) -->
+                        <Grid Grid.Row="2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,28,104" Panel.ZIndex="20">
+                            <Border Width="42" Height="42" CornerRadius="21" Background="{DynamicResource ThemeSettingsBgBrush}" CacheMode="BitmapCache" IsHitTestVisible="False">
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#000000" BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.16"/>
+                                </Border.Effect>
+                            </Border>
+                            <Button x:Name="LocateCurrentTrackBtn" Width="42" Height="42" Cursor="Hand"
+                                    ToolTip="定位到当前正在播放的歌曲" Click="LocateCurrentTrackBtn_Click">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="Bd" Width="42" Height="42" CornerRadius="21"
+                                                Background="{DynamicResource ThemeSettingsBgBrush}"
+                                                BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1">
+                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Bd" Property="BorderBrush" Value="#FFFA2D48"/>
+                                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ThemeHoverBrush}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsPressed" Value="True">
+                                                <Setter TargetName="Bd" Property="Opacity" Value="0.82"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                                <!-- Sniper Scope / Crosshair Reticle Vector Icon -->
+                                <Viewbox Width="20" Height="20">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M12,4 A8,8 0 1,0 12,20 A8,8 0 1,0 12,4 M12,1.5 L12,6.5 M12,17.5 L12,22.5 M1.5,12 L6.5,12 M17.5,12 L22.5,12"
+                                              Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.75"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        <Ellipse Canvas.Left="10.2" Canvas.Top="10.2" Width="3.6" Height="3.6" Fill="#FFFA2D48"/>
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                        </Grid>
 
                         <!-- Zero-Allocation Skeleton Loading Placeholder (Prevents stale list flash & layout jump) -->
                         <StackPanel x:Name="TrackListSkeleton" Grid.Row="2" Visibility="Collapsed" IsHitTestVisible="False" Margin="0,4,6,0" Opacity="0.65">
@@ -1472,6 +1536,19 @@
                     <Border x:Name="TopRightControlsInnerSpecular" CornerRadius="15" BorderThickness="1"
                             Background="Transparent" IsHitTestVisible="False" Visibility="Collapsed"/>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="4,2">
+                    <Button x:Name="TopUpdateAvailableBtn" Height="24" Padding="9,0" Margin="2,0,3,0"
+                            Visibility="Collapsed" Cursor="Hand"
+                            Background="#24FA2D48" Foreground="#FFFA2D48"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                            ToolTip="发现新版本，点击立即从 GitHub 下载更新"
+                            Style="{StaticResource IconButtonStyle}" Click="CheckUpdateBtn_Click">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="↑" FontSize="11.5" FontWeight="Bold" Foreground="#FFFA2D48" Margin="0,-0.5,3,0"/>
+                            <TextBlock x:Name="TopUpdateBtnText" Text="更新" FontSize="11.5" FontWeight="SemiBold" Foreground="#FFFA2D48"/>
+                        </StackPanel>
+                    </Button>
+                    <Border x:Name="TopUpdateDivider" Width="1" Height="13" Background="{DynamicResource ThemeBorderBrush}"
+                            Margin="1,0,3,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                     <Button x:Name="SettingsBtn" Width="30" Height="26" Margin="0,0,2,0"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True"
                             Style="{StaticResource IconButtonStyle}" ToolTip="外观与性能设置"
@@ -1517,17 +1594,13 @@
             <!-- Unused legacy placeholder kept collapsed (Push mode has no click-away backdrop) -->
             <Border x:Name="SidebarDrawerBackdrop" Visibility="Collapsed" IsHitTestVisible="False"/>
 
-            <!-- Dedicated 64px Slim Icon Rail (Sits over unified clipped glass body when collapsed, Panel.ZIndex=2) -->
-            <Grid x:Name="CollapsedRailContainer" Panel.ZIndex="2" Width="64" HorizontalAlignment="Left" Margin="14,14,0,14"
+            <!-- Dedicated 64px Slim Icon Rail (Sits over unified clipped glass body when collapsed, Panel.ZIndex=3) -->
+            <Grid x:Name="CollapsedRailContainer" Panel.ZIndex="3" Width="64" HorizontalAlignment="Left" Margin="14,14,0,14"
                   Visibility="Collapsed" Opacity="0" shell:WindowChrome.IsHitTestVisibleInChrome="True">
                 <Grid.RenderTransform>
                     <TranslateTransform x:Name="CollapsedRailTranslate" X="0"/>
                 </Grid.RenderTransform>
-                <Border x:Name="CollapsedRailShadowBorder" CornerRadius="22" Margin="1" Background="{DynamicResource ThemeSurfaceBrush}" CacheMode="BitmapCache" IsHitTestVisible="False">
-                    <Border.Effect>
-                        <DropShadowEffect BlurRadius="26" ShadowDepth="7" Opacity="0.28" Color="#22120C"/>
-                    </Border.Effect>
-                </Border>
+                <Border x:Name="CollapsedRailShadowBorder" CornerRadius="22" Margin="1" Background="Transparent" IsHitTestVisible="False"/>
                 <Border x:Name="CollapsedRailBorder" CornerRadius="22" Background="Transparent"
                         BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1"
                         RenderOptions.ClearTypeHint="Enabled">
@@ -1557,10 +1630,10 @@
                             </Rectangle.Fill>
                         </Rectangle>
                         <Border x:Name="CollapsedRailGlassTint" Background="{Binding Background, ElementName=SidebarGlassTint}"/>
-                        <Border x:Name="CollapsedRailTopHighlight" Height="1" VerticalAlignment="Top" Margin="14,0,14,0"
-                                IsHitTestVisible="False" Background="#B8FFFFFF"/>
+                        <Border x:Name="CollapsedRailTopHighlight" Height="28" VerticalAlignment="Top" Margin="0"
+                                IsHitTestVisible="False" Background="Transparent"/>
                     </Grid>
-                    <Grid Margin="0,12,0,0">
+                    <Grid x:Name="CollapsedRailContent" Margin="0,12,0,0">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
@@ -1569,56 +1642,101 @@
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
+                        <!-- Pure-GPU Sliding Glass Selection Lens for Collapsed Rail -->
+                        <Canvas x:Name="CompactLensFlight" Grid.RowSpan="5" Panel.ZIndex="0" IsHitTestVisible="False" ClipToBounds="True">
+                            <Border x:Name="CompactSidebarLens" Width="46" Height="38" CornerRadius="10" Opacity="0"
+                                    Background="{DynamicResource ThemeHoverBrush}"
+                                    BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1"
+                                    RenderTransformOrigin="0.5,0.5">
+                                <Border.RenderTransform>
+                                    <TransformGroup>
+                                        <ScaleTransform x:Name="CompactSidebarLensScale" ScaleX="1" ScaleY="1"/>
+                                        <TranslateTransform x:Name="CompactSidebarLensTravel" X="8" Y="0"/>
+                                    </TransformGroup>
+                                </Border.RenderTransform>
+                                <Grid ClipToBounds="True">
+                                    <Border Height="1" VerticalAlignment="Top" Margin="4,0" IsHitTestVisible="False">
+                                        <Border.Background>
+                                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                                <GradientStop Color="#00FFFFFF" Offset="0"/>
+                                                <GradientStop Color="#38FFFFFF" Offset="0.5"/>
+                                                <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                            </LinearGradientBrush>
+                                        </Border.Background>
+                                    </Border>
+                                    <Border Width="28" HorizontalAlignment="Left" IsHitTestVisible="False" Opacity="0.55" RenderTransformOrigin="0.5,0.5">
+                                        <Border.RenderTransform>
+                                            <TransformGroup>
+                                                <SkewTransform AngleX="-20"/>
+                                                <TranslateTransform x:Name="CompactSidebarLensGlint" X="-40"/>
+                                            </TransformGroup>
+                                        </Border.RenderTransform>
+                                        <Border.Background>
+                                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                                <GradientStop Color="#00FFFFFF" Offset="0"/>
+                                                <GradientStop Color="#70FFFFFF" Offset="0.5"/>
+                                                <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                            </LinearGradientBrush>
+                                        </Border.Background>
+                                    </Border>
+                                    <Border Width="3" Height="18" CornerRadius="1.5" Margin="2,0,0,0"
+                                            Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+                        </Canvas>
+
                         <!-- Row 0: PureTune Logo (Click to Expand) -->
-                        <Border Grid.Row="0" Width="28" Height="28" CornerRadius="8" Margin="0,3,0,13"
-                                HorizontalAlignment="Center" VerticalAlignment="Center"
-                                Background="{DynamicResource ThemeAccentBrush}" Cursor="Hand" ToolTip="展开侧边栏"
-                                shell:WindowChrome.IsHitTestVisibleInChrome="True" MouseLeftButtonUp="SidebarLogo_Click">
-                            <Viewbox Width="16" Height="16">
-                                <Canvas Width="24" Height="24">
-                                    <Rectangle Canvas.Left="2.4"  Canvas.Top="9.0" Width="2.4" Height="6.0"  RadiusX="1.2" RadiusY="1.2" Fill="#C8FFFFFF"/>
-                                    <Rectangle Canvas.Left="6.6"  Canvas.Top="6.0" Width="2.4" Height="12.0" RadiusX="1.2" RadiusY="1.2" Fill="White"/>
-                                    <Rectangle Canvas.Left="10.8" Canvas.Top="3.4" Width="2.4" Height="17.2" RadiusX="1.2" RadiusY="1.2" Fill="White"/>
-                                    <Rectangle Canvas.Left="15.0" Canvas.Top="6.8" Width="2.4" Height="10.4" RadiusX="1.2" RadiusY="1.2" Fill="White"/>
-                                    <Rectangle Canvas.Left="19.2" Canvas.Top="9.4" Width="2.4" Height="5.2"  RadiusX="1.2" RadiusY="1.2" Fill="#C8FFFFFF"/>
-                                </Canvas>
-                            </Viewbox>
-                        </Border>
+                        <Grid Grid.Row="0" Height="34" Margin="0,0,0,10">
+                            <Border Width="28" Height="28" CornerRadius="8"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    Background="{DynamicResource ThemeAccentBrush}" Cursor="Hand" ToolTip="展开侧边栏"
+                                    shell:WindowChrome.IsHitTestVisibleInChrome="True" MouseLeftButtonUp="SidebarLogo_Click">
+                                <Viewbox Width="16" Height="16">
+                                    <Canvas Width="24" Height="24">
+                                        <Rectangle Canvas.Left="2.4"  Canvas.Top="9.0" Width="2.4" Height="6.0"  RadiusX="1.2" RadiusY="1.2" Fill="#C8FFFFFF"/>
+                                        <Rectangle Canvas.Left="6.6"  Canvas.Top="6.0" Width="2.4" Height="12.0" RadiusX="1.2" RadiusY="1.2" Fill="White"/>
+                                        <Rectangle Canvas.Left="10.8" Canvas.Top="3.4" Width="2.4" Height="17.2" RadiusX="1.2" RadiusY="1.2" Fill="White"/>
+                                        <Rectangle Canvas.Left="15.0" Canvas.Top="6.8" Width="2.4" Height="10.4" RadiusX="1.2" RadiusY="1.2" Fill="White"/>
+                                        <Rectangle Canvas.Left="19.2" Canvas.Top="9.4" Width="2.4" Height="5.2"  RadiusX="1.2" RadiusY="1.2" Fill="#C8FFFFFF"/>
+                                    </Canvas>
+                                </Viewbox>
+                            </Border>
+                        </Grid>
 
-                        <!-- Row 1: Search Icon -->
-                        <Button Grid.Row="1" Width="40" Height="34" Margin="0,0,0,10" HorizontalAlignment="Center"
-                                ToolTip="展开搜索" shell:WindowChrome.IsHitTestVisibleInChrome="True"
-                                Style="{StaticResource IconButtonStyle}" Click="CompactSearchRailBtn_Click">
-                            <Viewbox Width="16" Height="16">
-                                <Canvas Width="24" Height="24">
-                                    <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.9"
-                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          Data="M5.6,10.8 A5.2,5.2 0 1 0 16,10.8 A5.2,5.2 0 1 0 5.6,10.8 Z M16.4,16.4 L20.6,20.6"/>
-                                </Canvas>
-                            </Viewbox>
-                        </Button>
+                        <!-- Row 1: Search Icon (Exact 36px height + 10px bottom margin matching expanded Search Bar) -->
+                        <Grid Grid.Row="1" Height="36" Margin="0,0,0,10">
+                            <Button Width="46" Height="34" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    ToolTip="展开搜索" shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                    Style="{StaticResource IconButtonStyle}" Click="CompactSearchRailBtn_Click">
+                                <Viewbox Width="15" Height="15">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.9"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              Data="M5.6,10.8 A5.2,5.2 0 1 0 16,10.8 A5.2,5.2 0 1 0 5.6,10.8 Z M16.4,16.4 L20.6,20.6"/>
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                        </Grid>
 
-                        <!-- Row 2: Nav Icons -->
-                        <StackPanel Grid.Row="2" Margin="0,0,0,10">
-                            <Button x:Name="CompactDiscoverBtn" Width="46" Height="36" Margin="0,1" Padding="0" HorizontalAlignment="Center" ToolTip="主页（探索推荐）"
+                        <!-- Row 2: Nav Icons (Exact 38px height + 18x18 icon + X=31px center matching expanded sidebar!) -->
+                        <StackPanel Grid.Row="2" Margin="0,0,0,12">
+                            <Button x:Name="CompactDiscoverBtn" Width="46" Height="38" Margin="0,1" Padding="0" HorizontalAlignment="Center" ToolTip="主页（探索推荐）"
                                     Style="{StaticResource NavButtonStyle}" Click="NavDiscover_Click">
-                                <Grid Width="46" Height="36">
-                                    <Border x:Name="CompactDiscoverIndicator" Width="3" Height="16" CornerRadius="1.5" Margin="3,0,0,0"
+                                <Grid Width="46" Height="38">
+                                    <Border x:Name="CompactDiscoverIndicator" Width="3" Height="18" CornerRadius="1.5" Margin="3,0,0,0"
                                             Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
                                     <Viewbox Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Canvas Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.75"
-                                                  Data="M12,3 A9,9 0 1 0 12,21 A9,9 0 1 0 12,3 Z"/>
-                                            <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.5" StrokeLineJoin="Round"
-                                                  Data="M15.4,8.6 L13.6,13.6 L8.6,15.4 L10.4,10.4 Z"/>
+                                            <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.7" StrokeLineJoin="Round"
+                                                  Data="M12,3 A9,9 0 1 0 12,21 A9,9 0 1 0 12,3 Z M16.2,7.8 L10.4,10.4 L7.8,16.2 L13.6,13.6 Z"/>
                                         </Canvas>
                                     </Viewbox>
                                 </Grid>
                             </Button>
-                            <Button x:Name="CompactCloudDiskBtn" Width="46" Height="36" Margin="0,1" Padding="0" HorizontalAlignment="Center" ToolTip="音乐云盘"
+                            <Button x:Name="CompactCloudDiskBtn" Width="46" Height="38" Margin="0,1" Padding="0" HorizontalAlignment="Center" ToolTip="音乐云盘"
                                     Style="{StaticResource NavButtonStyle}" Click="NavCloud_Click">
-                                <Grid Width="46" Height="36">
-                                    <Border x:Name="CompactCloudDiskIndicator" Width="3" Height="16" CornerRadius="1.5" Margin="3,0,0,0"
+                                <Grid Width="46" Height="38">
+                                    <Border x:Name="CompactCloudDiskIndicator" Width="3" Height="18" CornerRadius="1.5" Margin="3,0,0,0"
                                             Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
                                     <Viewbox Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Canvas Width="24" Height="24">
@@ -1628,10 +1746,10 @@
                                     </Viewbox>
                                 </Grid>
                             </Button>
-                            <Button x:Name="CompactMixedBtn" Width="46" Height="36" Margin="0,1" Padding="0" HorizontalAlignment="Center" ToolTip="混合歌单"
+                            <Button x:Name="CompactMixedBtn" Width="46" Height="38" Margin="0,1" Padding="0" HorizontalAlignment="Center" ToolTip="混合歌单"
                                     Style="{StaticResource NavButtonStyle}" Click="NavMixed_Click">
-                                <Grid Width="46" Height="36">
-                                    <Border x:Name="CompactMixedIndicator" Width="3" Height="16" CornerRadius="1.5" Margin="3,0,0,0"
+                                <Grid Width="46" Height="38">
+                                    <Border x:Name="CompactMixedIndicator" Width="3" Height="18" CornerRadius="1.5" Margin="3,0,0,0"
                                             Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
                                     <Viewbox Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Canvas Width="24" Height="24">
@@ -1641,54 +1759,135 @@
                                     </Viewbox>
                                 </Grid>
                             </Button>
+                            <Button x:Name="CompactLikedBtn" Width="46" Height="38" Margin="0,1" Padding="0" HorizontalAlignment="Center" ToolTip="我喜欢的音乐"
+                                    Style="{StaticResource NavButtonStyle}" Click="NavLiked_Click">
+                                <Grid Width="46" Height="38">
+                                    <Border x:Name="CompactLikedIndicator" Width="3" Height="18" CornerRadius="1.5" Margin="3,0,0,0"
+                                            Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
+                                    <Viewbox Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.7" StrokeLineJoin="Round"
+                                                  Data="M12,20.2 C12,20.2 4,14.8 4,9.2 C4,6.4 6.2,4.4 8.8,4.4 C10.3,4.4 11.4,5.1 12,6.2 C12.6,5.1 13.7,4.4 15.2,4.4 C17.8,4.4 20,6.4 20,9.2 C20,14.8 12,20.2 12,20.2 Z"/>
+                                        </Canvas>
+                                    </Viewbox>
+                                </Grid>
+                            </Button>
+                            <Button x:Name="CompactLocalMusicBtn" Width="46" Height="38" Margin="0,1" Padding="0" HorizontalAlignment="Center" ToolTip="本地音乐（仅开放格式）"
+                                    Style="{StaticResource NavButtonStyle}" Click="NavLocalMusic_Click">
+                                <Grid Width="46" Height="38">
+                                    <Border x:Name="CompactLocalMusicIndicator" Width="3" Height="18" CornerRadius="1.5" Margin="3,0,0,0"
+                                            Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
+                                    <Viewbox Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                  Data="M3.5,7.2 A1.8,1.8 0 0 1 5.3,5.4 L9.6,5.4 L11.4,7.4 L18.7,7.4 A1.8,1.8 0 0 1 20.5,9.2 L20.5,17.4 A1.8,1.8 0 0 1 18.7,19.2 L5.3,19.2 A1.8,1.8 0 0 1 3.5,17.4 Z"/>
+                                        </Canvas>
+                                    </Viewbox>
+                                </Grid>
+                            </Button>
                         </StackPanel>
 
-                        <!-- Row 3: Centered Playlist R-Corner Covers -->
-                        <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
-                            <ItemsControl x:Name="CompactPlaylistsList" Margin="0,2,0,8">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Button Width="46" Height="44" Margin="0,2" HorizontalAlignment="Center" Padding="0"
-                                                ToolTip="{Binding Name}" Tag="{Binding}"
-                                                Click="CompactPlaylistItem_Click">
-                                            <Button.Style>
-                                                <Style TargetType="Button" BasedOn="{StaticResource NavButtonStyle}">
-                                                    <Setter Property="Background" Value="Transparent"/>
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                                            <Setter Property="Background" Value="{DynamicResource ThemeHoverBrush}"/>
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </Button.Style>
-                                            <Grid Width="46" Height="44">
-                                                <Border Width="3" Height="16" CornerRadius="1.5" Margin="3,0,0,0"
-                                                        Background="{DynamicResource ThemeAccentBrush}"
-                                                        HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
-                                                    <Border.Style>
-                                                        <Style TargetType="Border">
-                                                            <Setter Property="Opacity" Value="0"/>
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                                                    <Setter Property="Opacity" Value="1"/>
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
+                        <!-- Row 3: Centered Playlist & Album R-Corner Covers (1:1 vertical alignment with SidebarLibraryScroll) -->
+                        <ScrollViewer x:Name="CompactPlaylistsScroll" Grid.Row="3" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled"
+                                      ScrollChanged="SidebarLens_ScrollChanged">
+                            <StackPanel Margin="0,0,0,8">
+                                <!-- Section 1: 创建的歌单 -->
+                                <Border Height="30" IsHitTestVisible="False"/>
+                                <ItemsControl x:Name="CompactPlaylistsList" Margin="0,2,0,8" Padding="1">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Width="46" Height="44" Margin="8,2,0,2" HorizontalAlignment="Left" Padding="0"
+                                                    ToolTip="{Binding Name}" Tag="{Binding}"
+                                                    Click="CompactPlaylistItem_Click">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource NavButtonStyle}">
+                                                        <Setter Property="Background" Value="Transparent"/>
+                                                    </Style>
+                                                </Button.Style>
+                                                <Grid Width="46" Height="44">
+                                                    <Border Width="3" Height="16" CornerRadius="1.5" Margin="3,0,0,0"
+                                                            Background="{DynamicResource ThemeAccentBrush}"
+                                                            HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0" IsHitTestVisible="False"/>
+                                                    <Border Width="32" Height="32" Margin="10,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                            Background="{DynamicResource ThemeSurfaceBrush}">
+                                                        <Border.Clip>
+                                                            <RectangleGeometry Rect="0,0,32,32" RadiusX="8" RadiusY="8"/>
+                                                        </Border.Clip>
+                                                        <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding CoverUrl}"
+                                                               Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                    </Border>
+                                                </Grid>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <!-- Section 2: 收藏的歌单 -->
+                                <StackPanel x:Name="CompactFavPlaylistsSection" Visibility="Collapsed" Margin="0,2,0,0">
+                                    <Border Height="30" IsHitTestVisible="False"/>
+                                    <ItemsControl x:Name="CompactFavPlaylistsList" Margin="0,2,0,8" Padding="1">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button Width="46" Height="44" Margin="8,2,0,2" HorizontalAlignment="Left" Padding="0"
+                                                        ToolTip="{Binding Name}" Tag="{Binding}"
+                                                        Click="CompactPlaylistItem_Click">
+                                                    <Button.Style>
+                                                        <Style TargetType="Button" BasedOn="{StaticResource NavButtonStyle}">
+                                                            <Setter Property="Background" Value="Transparent"/>
                                                         </Style>
-                                                    </Border.Style>
-                                                </Border>
-                                                <Border Width="32" Height="32" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                        Background="{DynamicResource ThemeSurfaceBrush}">
-                                                    <Border.Clip>
-                                                        <RectangleGeometry Rect="0,0,32,32" RadiusX="8" RadiusY="8"/>
-                                                    </Border.Clip>
-                                                    <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding CoverUrl}"
-                                                           Stretch="UniformToFill" RenderOptions.BitmapScalingMode="LowQuality"/>
-                                                </Border>
-                                            </Grid>
-                                        </Button>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                                                    </Button.Style>
+                                                    <Grid Width="46" Height="44">
+                                                        <Border Width="3" Height="16" CornerRadius="1.5" Margin="3,0,0,0"
+                                                                Background="{DynamicResource ThemeAccentBrush}"
+                                                                HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0" IsHitTestVisible="False"/>
+                                                        <Border Width="32" Height="32" Margin="10,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                                Background="{DynamicResource ThemeSurfaceBrush}">
+                                                            <Border.Clip>
+                                                                <RectangleGeometry Rect="0,0,32,32" RadiusX="8" RadiusY="8"/>
+                                                            </Border.Clip>
+                                                            <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding CoverUrl}"
+                                                                   Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                        </Border>
+                                                    </Grid>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+
+                                <!-- Section 3: 收藏的专辑 -->
+                                <StackPanel x:Name="CompactFavAlbumsSection" Visibility="Collapsed" Margin="0,2,0,0">
+                                    <Border Height="30" IsHitTestVisible="False"/>
+                                    <ItemsControl x:Name="CompactFavAlbumsList" Margin="0,2,0,4" Padding="1">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button Width="46" Height="44" Margin="8,2,0,2" HorizontalAlignment="Left" Padding="0"
+                                                        ToolTip="{Binding Name}" Tag="{Binding}"
+                                                        Click="CompactAlbumItem_Click">
+                                                    <Button.Style>
+                                                        <Style TargetType="Button" BasedOn="{StaticResource NavButtonStyle}">
+                                                            <Setter Property="Background" Value="Transparent"/>
+                                                        </Style>
+                                                    </Button.Style>
+                                                    <Grid Width="46" Height="44">
+                                                        <Border Width="3" Height="16" CornerRadius="1.5" Margin="3,0,0,0"
+                                                                Background="{DynamicResource ThemeAccentBrush}"
+                                                                HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0" IsHitTestVisible="False"/>
+                                                        <Border Width="32" Height="32" Margin="10,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                                Background="{DynamicResource ThemeSurfaceBrush}">
+                                                            <Border.Clip>
+                                                                <RectangleGeometry Rect="0,0,32,32" RadiusX="8" RadiusY="8"/>
+                                                            </Border.Clip>
+                                                            <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding CoverUrl}"
+                                                                   Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                        </Border>
+                                                    </Grid>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </StackPanel>
                         </ScrollViewer>
 
                         <!-- Row 4: Expand / User Avatar -->
@@ -1709,20 +1908,15 @@
                 </Border>
             </Grid>
 
-            <!-- Unified Liquid-Glass Sidebar Pillar (Real Width 64..248 animation, ClipToBounds=True + fixed 246px inner content) -->
-            <Grid x:Name="SidebarClipHost" Panel.ZIndex="1" HorizontalAlignment="Left" Margin="0" ClipToBounds="True">
-            <Grid x:Name="SidebarContainer" Width="248" HorizontalAlignment="Left" Margin="14,14,0,14"
+            <!-- Unified Liquid-Glass Sidebar Pillar (Fixed 248px width, pure GPU TranslateTransform -184..0 slide inside ClipToBounds host) -->
+            <Grid x:Name="SidebarClipHost" Panel.ZIndex="2" HorizontalAlignment="Left" Margin="14,14,0,14" ClipToBounds="True">
+            <Grid x:Name="SidebarContainer" Width="248" HorizontalAlignment="Left" Margin="0"
                   Visibility="Visible" Opacity="1" ClipToBounds="True"
                   shell:WindowChrome.IsHitTestVisibleInChrome="True">
                 <Grid.RenderTransform>
                     <TranslateTransform x:Name="SidebarSlideTranslate" X="0"/>
                 </Grid.RenderTransform>
-                <Border x:Name="SidebarShadowBorder" CornerRadius="22" Margin="1" Background="{DynamicResource ThemeSurfaceBrush}"
-                        CacheMode="BitmapCache" IsHitTestVisible="False">
-                    <Border.Effect>
-                        <DropShadowEffect BlurRadius="30" ShadowDepth="8" Opacity="0.30" Color="#22120C"/>
-                    </Border.Effect>
-                </Border>
+                <Border x:Name="SidebarShadowBorder" CornerRadius="22" Margin="1" Background="Transparent" IsHitTestVisible="False"/>
                 <Border x:Name="UnifiedSidebar" CornerRadius="22"
                         Background="Transparent" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1"
                         RenderOptions.ClearTypeHint="Enabled"
@@ -1754,8 +1948,8 @@
                             </Rectangle.Fill>
                         </Rectangle>
                         <Border x:Name="SidebarGlassTint" Background="#73FFFFFF"/>
-                        <Border x:Name="SidebarTopHighlight" Height="1" VerticalAlignment="Top" Margin="18,0,18,0"
-                                IsHitTestVisible="False" Background="#B8FFFFFF"/>
+                        <Border x:Name="SidebarTopHighlight" Height="32" VerticalAlignment="Top" Margin="0"
+                                IsHitTestVisible="False" Background="Transparent"/>
                     </Grid>
 
                     <Grid x:Name="SidebarContent" Width="246" HorizontalAlignment="Left" Margin="0,12,0,0">
@@ -1772,8 +1966,51 @@
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
-                    <!-- Row 0: Brand Logo + Title + Back Button + Collapse Rail Toggle -->
-                    <Grid x:Name="SidebarHeaderGrid" Grid.Row="0" Height="34" Margin="12,0,10,10">
+                    <!-- Pure-GPU Sliding Glass Selection Lens for Expanded Sidebar -->
+                    <Canvas x:Name="SidebarLensFlight" Grid.RowSpan="7" Panel.ZIndex="0" IsHitTestVisible="False" ClipToBounds="True">
+                        <Border x:Name="SidebarLens" Width="228" Height="38" CornerRadius="10" Opacity="0"
+                                Background="{DynamicResource ThemeHoverBrush}"
+                                BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <TransformGroup>
+                                    <ScaleTransform x:Name="SidebarLensScale" ScaleX="1" ScaleY="1"/>
+                                    <TranslateTransform x:Name="SidebarLensTravel" X="8" Y="0"/>
+                                </TransformGroup>
+                            </Border.RenderTransform>
+                            <Grid ClipToBounds="True">
+                                <Border Height="1" VerticalAlignment="Top" Margin="8,0" IsHitTestVisible="False">
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                            <GradientStop Color="#00FFFFFF" Offset="0"/>
+                                            <GradientStop Color="#34FFFFFF" Offset="0.5"/>
+                                            <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                </Border>
+                                <Border Width="76" HorizontalAlignment="Left" IsHitTestVisible="False" Opacity="0.50" RenderTransformOrigin="0.5,0.5">
+                                    <Border.RenderTransform>
+                                        <TransformGroup>
+                                            <SkewTransform AngleX="-22"/>
+                                            <TranslateTransform x:Name="SidebarLensGlint" X="-90"/>
+                                        </TransformGroup>
+                                    </Border.RenderTransform>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                            <GradientStop Color="#00FFFFFF" Offset="0"/>
+                                            <GradientStop Color="#68FFFFFF" Offset="0.5"/>
+                                            <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                </Border>
+                                <Border Width="3" Height="18" CornerRadius="1.5" Margin="2,0,0,0"
+                                        Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                    </Canvas>
+
+                    <!-- Row 0: Brand Logo + Title + Back Button + Collapse Rail Toggle (Logo aligned at exact X=17px matching collapsed rail!) -->
+                    <Grid x:Name="SidebarHeaderGrid" Grid.Row="0" Height="34" Margin="17,0,10,10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
@@ -1813,7 +2050,7 @@
                                     ToolTip="收起侧边栏（保留图标栏）"
                                     shell:WindowChrome.IsHitTestVisibleInChrome="True"
                                     Style="{StaticResource IconButtonStyle}" Click="SidebarCollapseBtn_Click">
-                                <Viewbox Width="14.5" Height="14.5">
+                                <Viewbox Width="16" Height="16">
                                     <Canvas Width="24" Height="24">
                                         <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.75"
                                               StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
@@ -1900,10 +2137,10 @@
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="6"/>
-                                    <ColumnDefinition Width="40"/>
+                                    <ColumnDefinition Width="34"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <Border x:Name="NavDiscoverIndicator" Grid.Column="0" Width="3" Height="18" CornerRadius="1.5"
+                                <Border x:Name="NavDiscoverIndicator" Grid.Column="0" Width="3" Height="18" CornerRadius="1.5" Margin="3,0,0,0"
                                         Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
                                 <Viewbox Grid.Column="1" Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <Canvas Width="24" Height="24">
@@ -1920,12 +2157,12 @@
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="6"/>
-                                    <ColumnDefinition Width="40"/>
+                                    <ColumnDefinition Width="34"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <Border x:Name="NavCloudIndicator" Grid.Column="0" Width="3" Height="18" CornerRadius="1.5"
+                                <Border x:Name="NavCloudIndicator" Grid.Column="0" Width="3" Height="18" CornerRadius="1.5" Margin="3,0,0,0"
                                         Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
-                                <Viewbox Grid.Column="1" Width="19" Height="19" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Viewbox Grid.Column="1" Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <Canvas Width="24" Height="24">
                                         <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                               Data="M 6.8,18.2 L 17.6,18.2 A 3.6,3.6 0 0 0 18.2,11.1 A 5.2,5.2 0 0 0 8.1,9.3 A 4.1,4.1 0 0 0 6.8,18.2 Z"/>
@@ -1952,6 +2189,46 @@
                                     </Canvas>
                                 </Viewbox>
                                 <TextBlock x:Name="NavMixedText" Grid.Column="2" Text="混合歌单" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                            </Grid>
+                        </Button>
+
+                        <Button x:Name="NavLikedBtn" Height="38" Padding="0" Margin="8,1,10,1" HorizontalContentAlignment="Stretch"
+                                ToolTip="我喜欢的音乐" Style="{StaticResource NavButtonStyle}" Click="NavLiked_Click">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="34"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="NavLikedIndicator" Grid.Column="0" Width="3" Height="18" CornerRadius="1.5" Margin="3,0,0,0"
+                                        Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
+                                <Viewbox Grid.Column="1" Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.7" StrokeLineJoin="Round"
+                                              Data="M12,20.2 C12,20.2 4,14.8 4,9.2 C4,6.4 6.2,4.4 8.8,4.4 C10.3,4.4 11.4,5.1 12,6.2 C12.6,5.1 13.7,4.4 15.2,4.4 C17.8,4.4 20,6.4 20,9.2 C20,14.8 12,20.2 12,20.2 Z"/>
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock x:Name="NavLikedText" Grid.Column="2" Text="我喜欢的音乐" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                            </Grid>
+                        </Button>
+
+                        <Button x:Name="NavLocalMusicBtn" Height="38" Padding="0" Margin="8,1,10,1" HorizontalContentAlignment="Stretch"
+                                ToolTip="本地音乐（仅支持 MP3 / FLAC / WAV / M4A / AAC / OGG / OPUS）" Style="{StaticResource NavButtonStyle}" Click="NavLocalMusic_Click">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="34"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="NavLocalMusicIndicator" Grid.Column="0" Width="3" Height="18" CornerRadius="1.5" Margin="3,0,0,0"
+                                        Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
+                                <Viewbox Grid.Column="1" Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              Data="M3.5,7.2 A1.8,1.8 0 0 1 5.3,5.4 L9.6,5.4 L11.4,7.4 L18.7,7.4 A1.8,1.8 0 0 1 20.5,9.2 L20.5,17.4 A1.8,1.8 0 0 1 18.7,19.2 L5.3,19.2 A1.8,1.8 0 0 1 3.5,17.4 Z"/>
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock x:Name="NavLocalMusicText" Grid.Column="2" Text="本地音乐" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center" Margin="6,0,0,0"/>
                             </Grid>
                         </Button>
 
@@ -2001,7 +2278,7 @@
                         </Button>
                     </StackPanel>
 
-                    <!-- Row 4 & 5: 3-Section Collapsible Apple Music Library (我创建的歌单 / 我收藏的歌单 / 我收藏的专辑) -->
+                    <!-- Row 4 & 5: 3-Section Collapsible Library (我创建的歌单 / 我收藏的歌单 / 我收藏的专辑) -->
                     <TextBlock x:Name="SidebarPlaylistsLabel" Grid.Row="4" Visibility="Collapsed"/>
 
                     <Grid Grid.Row="5" Margin="0,0,2,0">
@@ -2026,18 +2303,19 @@
                             </StackPanel>
                         </Border>
 
-                    <ScrollViewer x:Name="SidebarLibraryScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ScrollViewer x:Name="SidebarLibraryScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                  ScrollChanged="SidebarLens_ScrollChanged">
                         <ScrollViewer.RenderTransform>
                             <TranslateTransform x:Name="SidebarLibraryTranslate" Y="0"/>
                         </ScrollViewer.RenderTransform>
                         <StackPanel Margin="0,0,0,8" HorizontalAlignment="Stretch">
                             <!-- Section 1: 我创建的歌单 (Left-aligned label + multi-select toggle + right-aligned chevron) -->
-                            <Grid Margin="4,0,4,0">
+                            <Grid Margin="4,0,4,0" Opacity="{Binding Opacity, ElementName=SidebarBrandText}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <Button Grid.Column="0" Style="{StaticResource NavButtonStyle}" Height="30" Padding="14,0,8,0"
+                                <Button x:Name="CreatedHeaderBtn" Grid.Column="0" Style="{StaticResource NavButtonStyle}" Height="30" Padding="14,0,8,0"
                                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="ToggleCreatedHeader_Click">
                                     <Grid HorizontalAlignment="Stretch">
                                         <Grid.ColumnDefinitions>
@@ -2063,7 +2341,7 @@
                                         ToolTip="多选歌单并批量加入混合歌单" Style="{StaticResource IconButtonStyle}" Click="SidebarBatchToggle_Click"/>
                             </Grid>
                             <Border x:Name="CreatedPlaylistsHost" ClipToBounds="True">
-                                <ListBox x:Name="UserPlaylistsList" Margin="8,2,8,8"
+                                <ListBox x:Name="UserPlaylistsList" local:MainWindow.LibraryTextOpacity="{Binding Opacity, ElementName=SidebarBrandText}" Margin="8,2,8,8"
                                          Background="Transparent" BorderThickness="0"
                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                          ScrollViewer.VerticalScrollBarVisibility="Disabled"
@@ -2078,6 +2356,7 @@
                             <!-- Section 2: 我收藏的歌单 -->
                             <StackPanel x:Name="FavPlaylistsSection" Visibility="Collapsed" Margin="0,2,0,0" HorizontalAlignment="Stretch">
                                 <Button Style="{StaticResource NavButtonStyle}" Height="30" Padding="14,0,12,0" Margin="4,0,4,0"
+                                        Opacity="{Binding Opacity, ElementName=SidebarBrandText}"
                                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="ToggleFavHeader_Click">
                                     <Grid HorizontalAlignment="Stretch">
                                         <Grid.ColumnDefinitions>
@@ -2099,7 +2378,7 @@
                                     </Grid>
                                 </Button>
                                 <Border x:Name="FavPlaylistsHost" ClipToBounds="True">
-                                    <ListBox x:Name="FavPlaylistsList" Margin="8,2,8,8"
+                                    <ListBox x:Name="FavPlaylistsList" local:MainWindow.LibraryTextOpacity="{Binding Opacity, ElementName=SidebarBrandText}" Margin="8,2,8,8"
                                              Background="Transparent" BorderThickness="0"
                                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                              ScrollViewer.VerticalScrollBarVisibility="Disabled"
@@ -2115,6 +2394,7 @@
                             <!-- Section 3: 我收藏的专辑 -->
                             <StackPanel x:Name="FavAlbumsSection" Visibility="Collapsed" Margin="0,2,0,0" HorizontalAlignment="Stretch">
                                 <Button Style="{StaticResource NavButtonStyle}" Height="30" Padding="14,0,12,0" Margin="4,0,4,0"
+                                        Opacity="{Binding Opacity, ElementName=SidebarBrandText}"
                                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="ToggleAlbumsHeader_Click">
                                     <Grid HorizontalAlignment="Stretch">
                                         <Grid.ColumnDefinitions>
@@ -2136,15 +2416,12 @@
                                     </Grid>
                                 </Button>
                                 <Border x:Name="FavAlbumsHost" ClipToBounds="True">
-                                    <ListBox x:Name="FavAlbumsList" Margin="8,2,8,4"
+                                    <ListBox x:Name="FavAlbumsList" local:MainWindow.LibraryTextOpacity="{Binding Opacity, ElementName=SidebarBrandText}" Margin="8,2,8,4"
                                              Background="Transparent" BorderThickness="0"
                                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                              ScrollViewer.VerticalScrollBarVisibility="Disabled"
                                              ItemContainerStyle="{StaticResource PlaylistListItemStyle}"
                                              SelectionChanged="FavAlbumsList_SelectionChanged">
-                                        <ListBox.RenderTransform>
-                                            <TranslateTransform x:Name="FavAlbumsTranslate" Y="0"/>
-                                        </ListBox.RenderTransform>
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>
                                             <Grid>
@@ -2158,9 +2435,10 @@
                                                         <RectangleGeometry Rect="0,0,32,32" RadiusX="8" RadiusY="8"/>
                                                     </Border.Clip>
                                                     <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding CoverUrl}"
-                                                           Stretch="UniformToFill" RenderOptions.BitmapScalingMode="LowQuality"/>
+                                                           Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                                 </Border>
-                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center"
+                                                        Opacity="{Binding Path=(local:MainWindow.LibraryTextOpacity), RelativeSource={RelativeSource AncestorType=ListBox}}">
                                                     <TextBlock Text="{Binding Name}" FontSize="12.5" Foreground="{DynamicResource ThemeTextPrimary}"
                                                                TextTrimming="CharacterEllipsis"/>
                                                     <TextBlock Text="{Binding ArtistName}" FontSize="10.5"
@@ -2338,9 +2616,9 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
-                <Border Grid.Column="0" Width="{Binding ActualWidth, ElementName=SidebarLayoutSpacer}" IsHitTestVisible="False"/>
+                <Border Grid.Column="0" Width="{Binding Width, ElementName=SidebarLayoutSpacer}" SizeChanged="FloatingGlass_SizeChanged" IsHitTestVisible="False"/>
                 <Grid x:Name="TopPlayerBarHost" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                      Height="56" MinWidth="600" MaxWidth="780">
+                      Height="56" Width="700">
                 <Grid.RenderTransform>
                     <TranslateTransform x:Name="TopPlayerBarTranslate" X="0"/>
                 </Grid.RenderTransform>
@@ -2355,7 +2633,7 @@
                         RenderOptions.ClearTypeHint="Enabled"
                         Background="Transparent" BorderBrush="#38FFFFFF" BorderThickness="1">
                     <Grid>
-                    <!-- Real-Time Live-Sampled Apple Music Floating Pill Glass over Album Ambient Sync Base -->
+                    <!-- Real-Time Live-Sampled Floating Pill Glass over Album Ambient Sync Base -->
                     <Grid x:Name="PlayerPillGlassClipHost" IsHitTestVisible="False">
                         <Grid.Clip>
                             <RectangleGeometry x:Name="PlayerPillGlassClip" Rect="0,0,720,54" RadiusX="27" RadiusY="27"/>
@@ -2388,8 +2666,8 @@
                         <Border x:Name="PlayerPillInnerSpecular" CornerRadius="27" BorderThickness="1"
                                 Background="Transparent" IsHitTestVisible="False" Visibility="Collapsed"/>
                         <!-- Crisp Top 1px Highlight Line (Dark Mode) -->
-                        <Border x:Name="PlayerPillTopHighlight" Height="1" VerticalAlignment="Top" Margin="20,0,20,0"
-                                IsHitTestVisible="False" Background="#B8FFFFFF"/>
+                        <Border x:Name="PlayerPillTopHighlight" Height="18" VerticalAlignment="Top" Margin="0"
+                                IsHitTestVisible="False" Background="Transparent"/>
                     </Grid>
 
                     <Grid Margin="14,0,14,0">
@@ -2399,7 +2677,7 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
 
-                        <!-- Left: Minimalist Apple Music Transport Controls -->
+                        <!-- Left: Minimalist Transport Controls -->
                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="PlayModeBtn" Width="30" Height="30"
                                     ToolTip="顺序播放" Style="{StaticResource IconButtonStyle}" Click="PlayModeBtn_Click">
@@ -2576,7 +2854,18 @@
                                 </Viewbox>
                             </Button>
 
-                            <Button x:Name="QueueBtn" Width="32" Height="30" Margin="2,0,0,0"
+                            <Button x:Name="MiniAddToPlaylistBtn" Width="30" Height="30" Margin="1,0"
+                                    ToolTip="收藏当前歌曲到歌单" Style="{StaticResource IconButtonStyle}" Click="CurrentTrackAddToPlaylistBtn_Click">
+                                <Viewbox Width="14.5" Height="14.5">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M4,6.5 H16 M4,12 H12 M4,17.5 H11 M17.5,12 V20 M13.5,16 H21.5"
+                                              Stroke="{DynamicResource ThemeIconFill}" StrokeThickness="2"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+
+                            <Button x:Name="QueueBtn" Width="32" Height="30" Margin="1,0,0,0"
                                     ToolTip="待播清单 / 播放队列" Style="{StaticResource IconButtonStyle}" Click="QueueBtn_Click">
                                 <Viewbox Width="15" Height="15">
                                     <Path Data="{StaticResource IconQueueGeometry}" Fill="{DynamicResource ThemeIconFill}" Stretch="Uniform"/>
@@ -2590,7 +2879,9 @@
             </Grid>
         </Grid>
 
-        <!-- Apple Music Inspired Full-Window Immersive Fluid Lyrics Overlay  -->
+        <!-- ================================================================ -->
+        <!-- Full-Window Immersive Fluid Lyrics Overlay  -->
+        <!-- ================================================================ -->
         <Grid x:Name="ImmersiveLyricsLayer" Visibility="Collapsed" Opacity="0" ClipToBounds="True"
               MouseMove="ImmersiveLyricsLayer_MouseMove"
               MouseLeave="ImmersiveLyricsLayer_MouseLeave">
@@ -2607,7 +2898,7 @@
                 </Border.Background>
             </Border>
 
-            <!-- Apple Music High-Saturation Luminous Ambient Backdrop (Stretch=UniformToFill, pre-baked Radius~100 blur + 1.42x sat + dynamic scrim, 0% GPU shader cost!) -->
+            <!-- High-Saturation Luminous Ambient Backdrop (Stretch=UniformToFill, pre-baked Radius~100 blur + 1.42x sat + dynamic scrim, 0% GPU shader cost!) -->
             <Grid x:Name="LyricsMeshLayer" IsHitTestVisible="False" Opacity="1" ClipToBounds="True">
                 <Image x:Name="LyricsMeshPrevImage" Stretch="UniformToFill" RenderTransformOrigin="0.5,0.5"
                        Opacity="0" RenderOptions.BitmapScalingMode="Linear">
@@ -2734,20 +3025,20 @@
                 <Border x:Name="LyricsDitherLayer" IsHitTestVisible="False" Opacity="0.009" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
             </Grid>
 
-            <!-- Two-Column Full-Height Apple Music Layout (Centered MaxWidth for balanced Fullscreen proportion) -->
+            <!-- Two-Column Full-Height Layout (Centered MaxWidth for balanced Fullscreen proportion) -->
             <Grid x:Name="ImmersiveContentGrid" MaxWidth="1380" HorizontalAlignment="Stretch" Margin="56,0,52,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="4.6*"/>
                     <ColumnDefinition Width="5.4*"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- Left: Large Artwork + Apple Music Beat Aura + Auto-Hiding Track Info & Controls -->
+                <!-- Left: Large Artwork + Beat Aura + Auto-Hiding Track Info & Controls -->
                 <StackPanel x:Name="ImmersiveLeftColumn" Grid.Column="0" VerticalAlignment="Center" HorizontalAlignment="Center" Width="370">
                     <StackPanel.RenderTransform>
                         <TranslateTransform x:Name="ImmersiveLeftColumnTranslate" X="0" Y="0"/>
                     </StackPanel.RenderTransform>
                     <Grid x:Name="BigCoverStage" HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <!-- Apple Music Dynamic Backlight Halo (0.25x GPU BitmapCache for zero-cost scaling) -->
+                        <!-- Dynamic Backlight Halo (0.25x GPU BitmapCache for zero-cost scaling) -->
                         <Ellipse x:Name="BigCoverAura" Margin="-52" IsHitTestVisible="False" Opacity="0.28"
                                  RenderTransformOrigin="0.5,0.5">
                             <Ellipse.CacheMode>
@@ -2769,6 +3060,17 @@
                             </Ellipse.Fill>
                         </Ellipse>
 
+                        <!-- Decoupled GPU-cached shadow sibling inset 3px inside cover so 4 rounded corners never show black fringe -->
+                        <Border x:Name="BigCoverShadowBorder"
+                                Margin="3" CornerRadius="22" Background="#FF000000"
+                                CacheMode="BitmapCache" IsHitTestVisible="False"
+                                RenderTransformOrigin="0.5,0.5"
+                                RenderTransform="{Binding RenderTransform, ElementName=BigCoverContainer}">
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius="24" ShadowDepth="10" Opacity="0.50" Color="#000000"/>
+                            </Border.Effect>
+                        </Border>
+
                         <Border x:Name="BigCoverContainer" Width="360" Height="360" CornerRadius="24"
                                 Background="#20FFFFFF" RenderTransformOrigin="0.5,0.5"
                                 Cursor="Hand" ToolTip="点击放大居中封面 / 切换歌词显示"
@@ -2782,14 +3084,11 @@
                                     <TranslateTransform x:Name="BigCoverTranslate" Y="0"/>
                                 </TransformGroup>
                             </Border.RenderTransform>
-                            <Border.Effect>
-                                <DropShadowEffect BlurRadius="24" ShadowDepth="10" Opacity="0.50" Color="#000000"/>
-                            </Border.Effect>
                             <Grid>
                                 <Grid.Clip>
                                     <RectangleGeometry x:Name="BigCoverClip" Rect="0,0,360,360" RadiusX="24" RadiusY="24"/>
                                 </Grid.Clip>
-                                <!-- Previous cover layer for silky Apple Music crossfade transition -->
+                                <!-- Previous cover layer for silky crossfade transition -->
                                 <Image x:Name="BigCoverPrevImage" Stretch="UniformToFill" Opacity="0" RenderTransformOrigin="0.5,0.5"
                                        RenderOptions.BitmapScalingMode="HighQuality">
                                     <Image.RenderTransform>
@@ -2887,7 +3186,7 @@
 
                         <!-- Playback Controls Only (Progress + Transport + Volume: fades out cleanly on idle while Title/Artist/Album stay!) -->
                         <StackPanel x:Name="ImmersiveTransportPanel" Opacity="1">
-                        <!-- Apple Music Sleek Pill Progress Bar + Center Quality Badge -->
+                        <!-- Sleek Pill Progress Bar + Center Quality Badge -->
                         <Grid Margin="0,16,0,0">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
@@ -2933,30 +3232,52 @@
                                 <TextBlock x:Name="BigTotalTimeText" Text="0:00" FontSize="11" Foreground="#88FFFFFF"
                                            HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
-                            <!-- Minimalist single-character '译' toggle positioned between progress bar and right lyrics (only visible when song has translation) -->
-                            <Button x:Name="LyricsTranslationBtn" Grid.Row="0" Grid.RowSpan="2"
-                                    Width="28" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                    Margin="0,0,-46,0" Cursor="Hand" Visibility="Collapsed"
-                                    ToolTip="开启/关闭歌词翻译" Click="LyricsTranslationBtn_Click">
-                                <Button.Template>
-                                    <ControlTemplate TargetType="Button">
-                                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
-                                                CornerRadius="8">
-                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        </Border>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </Button.Template>
-                                <TextBlock x:Name="LyricsTranslationBtnText" Text="译" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
-                            </Button>
+                            <!-- Minimalist single-character '译' / '音' toggles positioned between progress bar and right lyrics (each only visible when available) -->
+                            <StackPanel x:Name="LyricsAuxButtonsPanel" Grid.Row="0" Grid.RowSpan="2"
+                                        Orientation="Vertical" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                        Margin="0,0,-46,0">
+                                <Button x:Name="LyricsTranslationBtn"
+                                        Width="28" Height="28" Cursor="Hand" Visibility="Collapsed"
+                                        ToolTip="开启/关闭歌词翻译" Click="LyricsTranslationBtn_Click">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                                    CornerRadius="8">
+                                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                    <TextBlock x:Name="LyricsTranslationBtnText" Text="译" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
+                                </Button>
+                                <Button x:Name="LyricsRomajiBtn"
+                                        Width="28" Height="28" Margin="0,6,0,0" Cursor="Hand" Visibility="Collapsed"
+                                        ToolTip="开启/关闭音译（罗马音 / 粤拼 / 注音）" Click="LyricsRomajiBtn_Click">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                                    CornerRadius="8">
+                                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                    <TextBlock x:Name="LyricsRomajiBtnText" Text="音" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
+                                </Button>
+                            </StackPanel>
                         </Grid>
 
-                        <!-- Apple Music Minimalist Vector Transport Controls -->
+                        <!-- Minimalist Vector Transport Controls -->
                         <Grid Margin="0,10,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
@@ -2991,16 +3312,29 @@
                                     </Viewbox>
                                 </Button>
                             </StackPanel>
-                            <Button x:Name="BigLikeBtn" Grid.Column="2" Width="36" Height="36"
-                                    ToolTip="收藏 / 取消收藏（同步到网易云）"
-                                    Style="{StaticResource IconButtonStyle}" Click="BigLikeBtn_Click">
-                                <Viewbox Width="16" Height="16">
-                                    <Path x:Name="BigLikeIcon" Data="{StaticResource IconHeartOutlineGeometry}" Fill="#99FFFFFF" Stretch="Uniform"/>
-                                </Viewbox>
-                            </Button>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="BigAddToPlaylistBtn" Width="34" Height="36" Margin="0,0,2,0"
+                                        ToolTip="收藏当前歌曲到歌单"
+                                        Style="{StaticResource IconButtonStyle}" Click="CurrentTrackAddToPlaylistBtn_Click">
+                                    <Viewbox Width="15.5" Height="15.5">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Data="M4,6.5 H16 M4,12 H12 M4,17.5 H11 M17.5,12 V20 M13.5,16 H21.5"
+                                                  Stroke="#99FFFFFF" StrokeThickness="2"
+                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        </Canvas>
+                                    </Viewbox>
+                                </Button>
+                                <Button x:Name="BigLikeBtn" Width="36" Height="36"
+                                        ToolTip="收藏 / 取消收藏（同步到网易云）"
+                                        Style="{StaticResource IconButtonStyle}" Click="BigLikeBtn_Click">
+                                    <Viewbox Width="16" Height="16">
+                                        <Path x:Name="BigLikeIcon" Data="{StaticResource IconHeartOutlineGeometry}" Fill="#99FFFFFF" Stretch="Uniform"/>
+                                    </Viewbox>
+                                </Button>
+                            </StackPanel>
                         </Grid>
 
-                        <!-- iPadOS Apple Music Inline Volume Bar (Wheel & Drag Supported) -->
+                        <!-- Inline Volume Bar (Wheel & Drag Supported) -->
                         <Border x:Name="BigVolumeArea" Background="Transparent" Margin="0,10,0,0" Padding="0,6,0,4"
                                 MouseEnter="VolumeArea_MouseEnter" MouseLeave="VolumeArea_MouseLeave"
                                 PreviewMouseWheel="VolumeArea_PreviewMouseWheel">
@@ -3049,11 +3383,18 @@
                                 <TranslateTransform x:Name="LyricsScrollTranslate" Y="0"/>
                             </StackPanel.RenderTransform>
                             <Border Height="220"/>
-                            <ItemsControl x:Name="LyricsItemsControl" TextOptions.TextFormattingMode="Ideal">
+                            <ItemsControl x:Name="LyricsItemsControl" TextOptions.TextFormattingMode="Display">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Border x:Name="LyricItemBorder" Margin="0,9" Padding="12,6" CornerRadius="10" Cursor="Hand"
+                                                RenderTransformOrigin="0,0.5"
                                                 MouseLeftButtonUp="LyricLine_Click" Tag="{Binding}">
+                                            <Border.RenderTransform>
+                                                <TransformGroup>
+                                                    <ScaleTransform ScaleX="0.86" ScaleY="0.86"/>
+                                                    <TranslateTransform Y="0"/>
+                                                </TransformGroup>
+                                            </Border.RenderTransform>
                                             <Border.Style>
                                                 <Style TargetType="Border">
                                                     <Setter Property="Background" Value="Transparent"/>
@@ -3064,11 +3405,8 @@
                                                     </Style.Triggers>
                                                 </Style>
                                             </Border.Style>
-                                            <!-- Constant FontSize + GPU ScaleTransform eliminates multi-line text reflow hitch on every line switch! -->
-                                            <StackPanel Opacity="{Binding LineOpacity}" RenderTransformOrigin="0,0.5">
-                                                <StackPanel.RenderTransform>
-                                                    <ScaleTransform ScaleX="0.86" ScaleY="0.86"/>
-                                                </StackPanel.RenderTransform>
+                                            <!-- Inner StackPanel holds cached BlurEffect; outer Border scales & translates the pre-baked GPU texture at 0 shader cost! -->
+                                            <StackPanel x:Name="LyricRowStack" Opacity="{Binding LineOpacity}" SnapsToDevicePixels="True">
                                                 <StackPanel.Style>
                                                     <Style TargetType="StackPanel">
                                                         <Setter Property="Effect">
@@ -3076,20 +3414,12 @@
                                                                 <BlurEffect Radius="{Binding BlurRadius}" RenderingBias="Performance"/>
                                                             </Setter.Value>
                                                         </Setter>
-                                                        <!-- Pre-bake blurred rows into tiny 0.75x GPU textures so scrolling runs ZERO BlurEffect shaders per frame! -->
                                                         <Setter Property="CacheMode">
                                                             <Setter.Value>
                                                                 <BitmapCache RenderAtScale="0.75" SnapsToDevicePixels="False"/>
                                                             </Setter.Value>
                                                         </Setter>
                                                         <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                                                <Setter Property="RenderTransform">
-                                                                    <Setter.Value>
-                                                                        <ScaleTransform ScaleX="1.0" ScaleY="1.0"/>
-                                                                    </Setter.Value>
-                                                                </Setter>
-                                                            </DataTrigger>
                                                             <DataTrigger Binding="{Binding BlurRadius}" Value="0">
                                                                 <Setter Property="Effect" Value="{x:Null}"/>
                                                                 <Setter Property="CacheMode" Value="{x:Null}"/>
@@ -3102,8 +3432,11 @@
                                                         </Style.Triggers>
                                                     </Style>
                                                 </StackPanel.Style>
-                                                <TextBlock Text="{Binding Text}" TextWrapping="Wrap" LineHeight="34"
+                                                <TextBlock x:Name="LyricMainText" Text="{Binding Text}" TextWrapping="Wrap" LineHeight="34"
                                                            FontSize="24.5" FontWeight="Bold" Foreground="#FFFFFFFF"/>
+                                                <TextBlock Text="{Binding Romaji}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                           FontSize="13.5" FontWeight="Normal" Foreground="#A6FFFFFF"
+                                                           Visibility="{Binding DisplayRomaji, Converter={StaticResource BoolToVis}}"/>
                                                 <TextBlock Text="{Binding Translation}" TextWrapping="Wrap" Margin="0,3,0,0"
                                                            FontSize="15" FontWeight="Normal" Foreground="#CCFFFFFF"
                                                            Visibility="{Binding DisplayTranslation, Converter={StaticResource BoolToVis}}"/>
@@ -3161,6 +3494,23 @@
                             </ControlTemplate>
                         </Button.Template>
                         <TextBlock x:Name="DesktopLyricsLockBtnText" Text="鼠标穿透 · 关" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
+                    </Button>
+                    <Button x:Name="WordByWordLyricsBtn" Margin="8,0,0,0" VerticalAlignment="Center"
+                            Height="28" Padding="11,0" Cursor="Hand"
+                            Background="#38FFFFFF" BorderBrush="#52FFFFFF"
+                            ToolTip="开启/关闭沉浸歌词页逐词高亮显示"
+                            Click="WordByWordLyricsBtn_Click">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bd"
+                                        Background="{TemplateBinding Background}"
+                                        BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="1" CornerRadius="14" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <TextBlock x:Name="WordByWordLyricsBtnText" Text="逐词 · 开" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
                     </Button>
                 </StackPanel>
                 <Border HorizontalAlignment="Right" VerticalAlignment="Center"
@@ -3227,9 +3577,44 @@
                     </Canvas>
                 </Viewbox>
             </Grid>
+
+            <!-- Bottom-Left Fullscreen Toggle Button on Immersive Lyrics Page -->
+            <Button x:Name="LyricsBottomFullscreenBtn" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                    Margin="24,0,0,22" Height="32" Padding="12,0" Cursor="Hand" Panel.ZIndex="25"
+                    Background="#28FFFFFF" BorderBrush="#38FFFFFF"
+                    ToolTip="进入/退出沉浸全屏模式（F11 / Esc）"
+                    Click="LyricsFullscreenBtn_Click">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="16" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#42FFFFFF"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#60FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#55FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Canvas Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center">
+                        <Path x:Name="LyricsBottomFullscreenIcon"
+                              Data="M 1,4.5 L 1,1 L 4.5,1 M 8.5,1 L 12,1 L 12,4.5 M 12,8.5 L 12,12 L 8.5,12 M 4.5,12 L 1,12 L 1,8.5"
+                              Stroke="#F2FFFFFF" StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                    </Canvas>
+                    <TextBlock x:Name="LyricsBottomFullscreenBtnText" Text="全屏" FontSize="12" FontWeight="SemiBold" Foreground="#F5FFFFFF" VerticalAlignment="Center"/>
+                </StackPanel>
+            </Button>
         </Grid>
 
-        <!-- Apple Music Style Artist Bio Modal with Frosted Glass Blur (Clicked via 'i' button) -->
+        <!-- Artist Bio Modal with Frosted Glass Blur (Clicked via 'i' button) -->
         <Grid x:Name="ArtistBioOverlay" Visibility="Collapsed" Background="#8A06060A"
               MouseLeftButtonDown="ArtistBioBackdrop_MouseDown">
             <Border Width="490" MaxHeight="580" VerticalAlignment="Center" HorizontalAlignment="Center"
@@ -3238,8 +3623,11 @@
                 <Grid>
                     <!-- Frosted Glass Blurred Artist Atmosphere Backdrop -->
                     <Image x:Name="ArtistBioBlurBg" Stretch="UniformToFill" Opacity="0.34" IsHitTestVisible="False">
+                        <Image.CacheMode>
+                            <BitmapCache RenderAtScale="0.5"/>
+                        </Image.CacheMode>
                         <Image.Effect>
-                            <BlurEffect Radius="44"/>
+                            <BlurEffect Radius="44" RenderingBias="Performance"/>
                         </Image.Effect>
                     </Image>
                     <Border Background="#9E101015" IsHitTestVisible="False"/>
@@ -3248,7 +3636,7 @@
                         <StackPanel>
                             <!-- Full-Bleed Artist Portrait Header with Soft Frosted Bottom Fade -->
                             <Grid Height="260">
-                                <Image x:Name="ArtistBioHeroImage" Stretch="UniformToFill"/>
+                                <Image x:Name="ArtistBioHeroImage" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                 <Border>
                                     <Border.Background>
                                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
@@ -3326,7 +3714,7 @@
                                     </Border>
                                     <TextBlock Text="PureTune 更新说明" FontSize="19" FontWeight="Bold" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center"/>
                                 </StackPanel>
-                                <TextBlock Text="液态毛玻璃重构、全屏满帧、系统媒体控制与弱网断点续连全面升级" FontSize="11.5"
+                                <TextBlock Text="同步上游 v1.2.0 – v1.2.2 · 逐词歌词、本地音乐、侧边栏玻璃动效与自动更新" FontSize="11.5"
                                            Foreground="{DynamicResource ThemeTextSecondary}" Margin="0,4,0,0"/>
                             </StackPanel>
                             <Button x:Name="WhatsNewCloseBtn" Content="✕" HorizontalAlignment="Right" VerticalAlignment="Top" Width="32" Height="32" FontSize="13"
@@ -3340,30 +3728,27 @@
                             <Border Background="{DynamicResource ThemeSettingsCardBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}"
                                     BorderThickness="1" CornerRadius="16" Padding="16,14">
                                 <StackPanel>
-                                    <TextBlock Text="· 全局液态毛玻璃 + 物理边缘折射" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="侧边栏、折叠窄栏与底部悬浮胶囊全面升级为实时透底毛玻璃，设置支持「关 / 标准 / 强」三档（强档启用 HLSL 边缘物理折射与微色散）；全浮点管线 + 三角分布抖动彻底消除暗部色带。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
+                                    <TextBlock Text="· 侧边栏玻璃效果修复" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="玻璃效果设为「强」时，展开或收起侧边栏，背景内容会持续透出，不再等动画结束才恢复。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
 
-                                    <TextBlock Text="· 流光沉浸歌词页与纯享封面" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="新增高饱和流光氛围背景、无操作 3.5 秒自动隐藏控制栏与鼠标指针（支持歌词页 / 纯享封面页独立开关）、底部雾感双层海浪频谱、官方副歌空降节点与全曲景深模糊加速。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
+                                    <TextBlock Text="· 侧边栏动画优化" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="减少展开和收起时重复的布局计算，让侧边栏与底部播放栏同步移动。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
 
-                                    <TextBlock Text="· 全屏高刷零掉帧 &amp; 多显示器自适应" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="采用无边框工作区最大化方案彻底根治 Win11 全屏掉帧且支持随时手动调窗；实时适配多屏分辨率与原生刷新率（30 / 60 / 120 Hz / 垂直同步）。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
+                                    <TextBlock Text="· 播放栏背景对齐" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="修复侧边栏开合时，底部播放栏的毛玻璃背景与实际位置短暂错位的问题。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
 
-                                    <TextBlock Text="· 歌单页宽屏重构 &amp; ClearType 锐利字体" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="大封面通栏头部 + 封面氛围底色 + 总时长统计 + Grid 比例列宽 + 序号与喜欢对齐；PerMonitorV2 高分屏适配与 Ideal ClearType 渲染彻底告别锯齿与滚动跳字。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
+                                    <TextBlock Text="· 逐词歌词、本地开放格式音乐与全档位音质" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="支持逐词高亮歌词、译文/音译双开关、沉浸全屏与桌面歌词置顶开关；新增本地开放格式音乐（支持 MP3/FLAC 标签与内嵌封面）、侧边栏「我喜欢的音乐」及代理关闭自动直连重试。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
 
-                                    <TextBlock Text="· Win11 系统媒体控制（SMTC）&amp; 断点续播 &amp; 弱网自愈" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="原生接入系统控制中心媒体卡片、键盘媒体键与蓝牙耳机控制；自动记忆上次曲目、精准秒数、完整队列与音量/静音状态；网络缓冲扩至 15 秒，弱网断流或卡顿自动退避续连不中断。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
-
-                                    <TextBlock Text="· 原生托盘、单实例防多开、云盘与全局热键" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="启用“关闭窗口时收进托盘”后，点 ✕ 可隐入原生低功耗托盘（8–20 MB 内存、CPU &lt; 0.3%），重复打开自动唤醒已有窗口；新增网易云「音乐云盘」、歌单加歌、收藏专辑与自定义全局快捷键。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,12"/>
+                                    <TextBlock Text="· 更新下载加速与进度条" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="应用内更新接入多节点国内加速源自动切换与完整性校验，并新增下载进度条弹窗，实时显示进度、网速、当前源及取消下载按钮。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,12"/>
 
                                     <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,0,0,10"/>
 
                                     <Grid>
                                         <Button HorizontalAlignment="Left" Padding="10,5" Background="{DynamicResource ThemeSurfaceBrush}"
                                                 ToolTip="点击复制 QQ 交流群号" Style="{StaticResource IconButtonStyle}" Click="CopyQQGroup_Click">
-                                            <TextBlock Text="QQ 交流群：760634229（点击复制）" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock Text="QQ 交流群：1137872891（点击复制）" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource ThemeTextPrimary}"/>
                                         </Button>
                                         <Button HorizontalAlignment="Right" Padding="10,5" Background="{DynamicResource ThemeSurfaceBrush}"
                                                 ToolTip="打开项目主页：https://github.com/suma-bot/PureTune" Style="{StaticResource IconButtonStyle}" Click="OpenGitHubRepo_Click">
@@ -3382,6 +3767,64 @@
                             </Button>
                         </Grid>
                     </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- Update Download Progress Overlay -->
+        <Grid x:Name="UpdateDownloadOverlay" Visibility="Collapsed" Background="#660B0E18"
+              shell:WindowChrome.IsHitTestVisibleInChrome="True">
+            <Grid Width="420" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20">
+                <Border Background="{DynamicResource ThemeSettingsBgBrush}" CornerRadius="22" CacheMode="BitmapCache" IsHitTestVisible="False">
+                    <Border.Effect>
+                        <DropShadowEffect Color="#22120C" BlurRadius="40" ShadowDepth="10" Opacity="0.32"/>
+                    </Border.Effect>
+                </Border>
+                <Border Background="Transparent" BorderBrush="{DynamicResource ThemeBorderBrush}"
+                        BorderThickness="1" CornerRadius="22" Padding="24,22" RenderOptions.ClearTypeHint="Enabled">
+                    <StackPanel>
+                        <Grid>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="正在下载更新" FontSize="17" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center"/>
+                                <Border Background="{DynamicResource ThemeAccentSoftBrush}" CornerRadius="8"
+                                        Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="UpdateOverlayVersionText" Text="v1.2.2" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource ThemeAccentBrush}"/>
+                                </Border>
+                            </StackPanel>
+                            <TextBlock x:Name="UpdateOverlayPercentText" Text="0%" FontSize="18" FontWeight="Bold"
+                                       Foreground="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <TextBlock Text="当前源：" FontSize="12" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                            <TextBlock x:Name="UpdateOverlaySourceText" Text="连接国内加速镜像..." FontSize="12" FontWeight="Medium"
+                                       Foreground="{DynamicResource ThemeTextPrimary}"/>
+                        </StackPanel>
+
+                        <!-- Smooth GPU ScaleX Progress Bar -->
+                        <Border Height="8" CornerRadius="4" Background="{DynamicResource ThemeSurfaceBrush}"
+                                Margin="0,16,0,10" ClipToBounds="True">
+                            <Border x:Name="UpdateOverlayProgressFill" CornerRadius="4"
+                                    Background="{DynamicResource ThemeAccentBrush}"
+                                    RenderTransformOrigin="0,0.5">
+                                <Border.RenderTransform>
+                                    <ScaleTransform x:Name="UpdateOverlayProgressScale" ScaleX="0"/>
+                                </Border.RenderTransform>
+                            </Border>
+                        </Border>
+
+                        <Grid Margin="0,2,0,0">
+                            <TextBlock x:Name="UpdateOverlaySizeSpeedText" Text="准备下载..." FontSize="12"
+                                       Foreground="{DynamicResource ThemeTextSecondary}" VerticalAlignment="Center"/>
+                            <Button x:Name="UpdateCancelBtn" Content="取消下载" HorizontalAlignment="Right"
+                                    Padding="14,5" FontSize="12" Style="{StaticResource IconButtonStyle}"
+                                    Background="{DynamicResource ThemeSurfaceBrush}"
+                                    Foreground="{DynamicResource ThemeTextPrimary}"
+                                    Click="UpdateCancelBtn_Click"/>
+                        </Grid>
+                    </StackPanel>
                 </Border>
             </Grid>
         </Grid>
@@ -3625,6 +4068,42 @@
                                         </Border>
                                     </Grid>
 
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="156"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock Text="毛玻璃透明度" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock Text="调低更通透、调高更柔和雾面（仅标准/强档生效）" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                                        </StackPanel>
+                                        <Slider x:Name="GlassOpacitySlider" Grid.Column="1" VerticalAlignment="Center"
+                                                Style="{StaticResource AppleSliderStyle}"
+                                                Minimum="20" Maximum="100" Value="100" SmallChange="5" LargeChange="10"
+                                                IsSnapToTickEnabled="True" TickFrequency="1"
+                                                ValueChanged="GlassOpacitySlider_ValueChanged"/>
+                                        <Border Grid.Column="2" Margin="10,0,0,0" MinWidth="46" Padding="7,2.5" CornerRadius="8"
+                                                Background="{DynamicResource ThemeSurfaceBrush}"
+                                                BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1"
+                                                VerticalAlignment="Center">
+                                            <TextBlock x:Name="GlassOpacityValueText" Text="100%" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource ThemeTextPrimary}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                    </Grid>
+
+                                    <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,0,0,10"/>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="封面氛围透出主页" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock Text="关闭后主页仅使用纯主题背景，不再将当前播放封面氛围色透出到主页" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ChkCoverAmbientOnHome" HorizontalAlignment="Right" IsChecked="True"
+                                                  Style="{StaticResource MinimalToggleSwitchStyle}"
+                                                  Checked="CoverAmbientOnHome_Changed" Unchecked="CoverAmbientOnHome_Changed"/>
+                                    </Grid>
+
                                     <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,0,0,10"/>
 
                                     <Grid Margin="0,0,0,10">
@@ -3633,6 +4112,18 @@
                                             <TextBlock Text="突出当前演唱句，前后句柔和虚化" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"/>
                                         </StackPanel>
                                         <CheckBox x:Name="ChkLyricBlur" HorizontalAlignment="Right" IsChecked="True"
+                                                  Style="{StaticResource MinimalToggleSwitchStyle}"
+                                                  Checked="PerformanceOption_Changed" Unchecked="PerformanceOption_Changed"/>
+                                    </Grid>
+
+                                    <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,0,0,10"/>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="逐词高亮歌词" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock Text="优先使用毫秒级逐字时间轴，普通歌词自动平滑逐词点亮" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ChkWordByWordLyrics" HorizontalAlignment="Right" IsChecked="True"
                                                   Style="{StaticResource MinimalToggleSwitchStyle}"
                                                   Checked="PerformanceOption_Changed" Unchecked="PerformanceOption_Changed"/>
                                     </Grid>
@@ -3756,6 +4247,18 @@
                                                 Padding="12,6" FontSize="12" Background="{DynamicResource ThemeSurfaceBrush}"
                                                 Foreground="{DynamicResource ThemeTextPrimary}" Style="{StaticResource IconButtonStyle}" Click="SettingsQuality_Click"/>
                                     </Grid>
+                                    <Grid Margin="0,2,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="音频输出设备" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                        <Button x:Name="SettingsAudioDeviceBtn" Grid.Column="1" HorizontalAlignment="Right" MaxWidth="220"
+                                                Padding="12,6" FontSize="12" Background="{DynamicResource ThemeSurfaceBrush}"
+                                                Foreground="{DynamicResource ThemeTextPrimary}" Style="{StaticResource IconButtonStyle}" Click="SettingsAudioDevice_Click">
+                                            <TextBlock x:Name="SettingsAudioDeviceBtnText" Text="系统默认输出设备 ›" TextTrimming="CharacterEllipsis"/>
+                                        </Button>
+                                    </Grid>
                                     <TextBlock x:Name="SettingsQualityStatusText" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"/>
                                     <TextBlock Text="保留所选目标；账号权益或曲目缺档时自动使用可播音质。" TextWrapping="Wrap" Margin="0,5,0,0"
                                                FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"/>
@@ -3846,16 +4349,76 @@
                                                 Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeTextPrimary}"
                                                 Style="{StaticResource IconButtonStyle}" Click="FreeMemoryNow_Click"/>
                                     </Grid>
-                                    <Grid>
-                                        <TextBlock x:Name="LiveDiskCacheText" Text="封面磁盘缓存：计算中..." FontSize="12.5" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center"/>
-                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                            <Button Content="清理封面缓存" Padding="11,5" FontSize="11.5" Margin="0,0,6,0"
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="LiveDiskCacheText" Grid.Column="0" Text="封面磁盘缓存：计算中..." FontSize="12.5" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"/>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button Content="清除缓存" Padding="11,5" FontSize="11.5" Margin="0,0,6,0"
                                                     Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeTextPrimary}"
+                                                    ToolTip="清理封面磁盘缓存与闲置临时音频缓冲（不影响正在播放的歌曲）"
                                                     Style="{StaticResource IconButtonStyle}" Click="ClearCoverCache_Click"/>
                                             <Button Content="打开数据目录" Padding="11,5" FontSize="11.5"
                                                     Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeTextPrimary}"
                                                     Style="{StaticResource IconButtonStyle}" Click="OpenAppDataDir_Click"/>
                                         </StackPanel>
+                                    </Grid>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock Text="临时缓冲目录（退出自动清理）" FontSize="12.5" Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock x:Name="TempCacheDirText" Text="默认：%TEMP%\CloudLitePlayer" FontSize="10.5"
+                                                       Foreground="{DynamicResource ThemeTextSecondary}" TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button Content="更改目录" Padding="11,5" FontSize="11.5" Margin="0,0,6,0"
+                                                    Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeTextPrimary}"
+                                                    Style="{StaticResource IconButtonStyle}" Click="ChangeTempCacheDir_Click"/>
+                                            <Button Content="恢复默认" Padding="11,5" FontSize="11.5"
+                                                    Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeTextPrimary}"
+                                                    Style="{StaticResource IconButtonStyle}" Click="ResetTempCacheDir_Click"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,12,0,10"/>
+                                    <Grid>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="开机自动启动" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock Text="随 Windows 登录自动启动 PureTune（关闭后会立即清除自启注册表项）" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ChkLaunchAtStartup" HorizontalAlignment="Right" IsChecked="False"
+                                                  Style="{StaticResource MinimalToggleSwitchStyle}"
+                                                  Checked="LaunchAtStartup_Changed" Unchecked="LaunchAtStartup_Changed"/>
+                                    </Grid>
+                                    <Grid x:Name="LaunchAtStartupSilentPanel" Margin="14,10,0,0" Visibility="Collapsed">
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="静默启动到系统托盘" FontSize="12.5" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock Text="开机自启时不弹出主窗口，直接驻留右下角系统托盘" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ChkLaunchAtStartupSilent" HorizontalAlignment="Right" IsChecked="False"
+                                                  Style="{StaticResource MinimalToggleSwitchStyle}"
+                                                  Checked="LaunchAtStartupSilent_Changed" Unchecked="LaunchAtStartupSilent_Changed"/>
+                                    </Grid>
+                                    <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,12,0,10"/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock x:Name="CheckUpdateTitleText" Text="检查软件更新（当前 v1.2.2）" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock x:Name="CheckUpdateStatusText" Text="从 GitHub 仓库（i-han9/PureTune）检查并下载最新版本" FontSize="11"
+                                                       Foreground="{DynamicResource ThemeTextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                        <Button x:Name="CheckUpdateBtn" Grid.Column="1" Content="检查更新" VerticalAlignment="Center"
+                                                Padding="13,5.5" FontSize="11.5"
+                                                Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeTextPrimary}"
+                                                Style="{StaticResource IconButtonStyle}" Click="CheckUpdateBtn_Click"/>
                                     </Grid>
                                 </StackPanel>
                             </Border>
@@ -3866,7 +4429,7 @@
                                 <StackPanel>
                                     <Grid Margin="0,0,0,10">
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="网易云音乐 · PC 客户端登录" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock Text="网易云音乐" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
                                             <TextBlock x:Name="SettingsNeteaseAccountText" Text="未登录" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"/>
                                         </StackPanel>
                                         <Button x:Name="SettingsNeteaseAuthBtn" Content="扫码登录" HorizontalAlignment="Right" Padding="12,5" FontSize="11.5"
@@ -3902,10 +4465,10 @@
                                     <TextBlock Text="{Binding Source={x:Static services:AppSettings.CurrentAppVersion}, StringFormat='PureTune v{0} · .NET 10 Native WPF · BASS Gapless Engine'}" FontSize="11.5"
                                                Foreground="{DynamicResource ThemeTextSecondary}" Opacity="0.82" Margin="0,0,0,10"/>
                                     <Grid>
-                                        <Button HorizontalAlignment="Left" Padding="8,4" ToolTip="点击复制 QQ 交流群号：760634229"
+                                        <Button HorizontalAlignment="Left" Padding="8,4" ToolTip="点击复制 QQ 交流群号：1137872891"
                                                 Background="{DynamicResource ThemeSurfaceBrush}"
                                                 Style="{StaticResource IconButtonStyle}" Click="CopyQQGroup_Click">
-                                            <TextBlock Text="QQ 交流群：760634229（点击复制）" FontSize="11" FontWeight="Medium"
+                                            <TextBlock Text="QQ 交流群：1137872891（点击复制）" FontSize="11" FontWeight="Medium"
                                                        Foreground="{DynamicResource ThemeTextPrimary}"/>
                                         </Button>
                                         <Button HorizontalAlignment="Right" Padding="8,4"
@@ -3968,7 +4531,7 @@
                                                 <RectangleGeometry Rect="0,0,34,34" RadiusX="17" RadiusY="17"/>
                                             </Border.Clip>
                                             <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding AvatarUrl}"
-                                                   Stretch="UniformToFill"/>
+                                                   Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="4,0,0,0">
                                             <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
@@ -3996,7 +4559,7 @@
                                                 <RectangleGeometry Rect="0,0,34,34" RadiusX="8.5" RadiusY="8.5"/>
                                             </Border.Clip>
                                             <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding CoverUrl}"
-                                                   Stretch="UniformToFill"/>
+                                                   Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="4,0,0,0">
                                             <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
@@ -4041,7 +4604,7 @@
                                                     <Border.Clip>
                                                         <RectangleGeometry Rect="0,0,24,24" RadiusX="6" RadiusY="6"/>
                                                     </Border.Clip>
-                                                    <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding CoverUrl}" Stretch="UniformToFill"/>
+                                                    <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding CoverUrl}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                                 </Border>
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="2,0,0,0">
                                                     <TextBlock Text="{Binding Name}" FontSize="12" Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
@@ -4060,13 +4623,51 @@
             </Grid>
         </Popup>
 
+        <!-- Theme-Aware Audio Output Device Selector Popup -->
+        <Popup x:Name="AudioDevicePopup" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None" Placement="Bottom" VerticalOffset="4">
+            <Grid Width="296" Margin="12,4,12,16">
+                <Border Background="{DynamicResource ThemeSettingsBgBrush}" CornerRadius="14" CacheMode="BitmapCache" IsHitTestVisible="False">
+                    <Border.Effect>
+                        <DropShadowEffect Color="#000000" BlurRadius="24" ShadowDepth="6" Opacity="0.22"/>
+                    </Border.Effect>
+                </Border>
+                <Border Background="{DynamicResource ThemeSettingsBgBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}"
+                        BorderThickness="1" CornerRadius="14" Padding="6" RenderOptions.ClearTypeHint="Enabled">
+                    <StackPanel>
+                        <TextBlock Text="选择音频输出设备（无缝热切换）" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextSecondary}" Margin="10,6,10,6"/>
+                        <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="6,0,6,4"/>
+                        <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto">
+                            <ItemsControl x:Name="AudioDeviceList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Style="{StaticResource NavButtonStyle}" Padding="10,7" Tag="{Binding}" Click="AudioDeviceOption_Click">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{Binding Name}" FontSize="12" Foreground="{DynamicResource ThemeTextPrimary}"
+                                                           TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
+                                                <TextBlock Grid.Column="1" Text="✓" FontSize="12" FontWeight="Bold" Foreground="#FFFA2D48"
+                                                           Visibility="{Binding IsCurrent, Converter={StaticResource BoolToVis}}"/>
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Popup>
+
         <!-- Ranked Audio Quality Selector Popup (Platform-Synced Official Tiers: NetEase / QQ Music) -->
         <Popup x:Name="QualityPopup" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" Placement="Bottom" VerticalOffset="6">
             <Border Background="#F216161F" BorderBrush="#28FFFFFF" BorderThickness="1" CornerRadius="14" Padding="6" Width="236">
                 <StackPanel>
                     <TextBlock x:Name="QualityPopupHeaderText" Text="网易云音乐 · 选择音质" FontSize="11" Foreground="#88FFFFFF" Margin="10,6,10,6"/>
 
-                    <!-- Tier 1: Master (网易云: 超清母带 / QQ: 臻品母带 2.0) -->
+                    <!-- Tier 1: Master (网易云: 超清母带 SVIP / QQ: 臻品母带 2.0 超级会员) -->
                     <Button x:Name="QualOptMaster" Tag="Master" Style="{StaticResource NavButtonStyle}" Padding="10,7" Click="QualityOption_Click">
                         <Grid Width="200">
                             <StackPanel>
@@ -4083,17 +4684,51 @@
                         </Grid>
                     </Button>
 
-                    <!-- Tier 2: Spatial (网易云: 高清臻音 / QQ: 臻品全景声) -->
+                    <!-- Tier 1.5: Sky (仅网易云: 沉浸环绕声 SVIP) -->
+                    <Button x:Name="QualOptSky" Tag="Sky" Style="{StaticResource NavButtonStyle}" Padding="10,7" Click="QualityOption_Click">
+                        <Grid Width="200">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock x:Name="QualTitleSky" Text="沉浸环绕声" FontSize="12.5" FontWeight="SemiBold" Foreground="#F5F5F7"/>
+                                    <Border x:Name="QualBadgeSky" Background="#28E5B55C" CornerRadius="4" Padding="4,0.5" Margin="6,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="QualBadgeTextSky" Text="SVIP" FontSize="9" FontWeight="Bold" Foreground="#E5B55C"/>
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock x:Name="QualSubSky" Text="空间沉浸式环绕音效" FontSize="10.5" Foreground="#80FFFFFF"/>
+                            </StackPanel>
+                            <TextBlock x:Name="CheckSky" Text="✓" Foreground="#FF375F" FontWeight="Bold" FontSize="14"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        </Grid>
+                    </Button>
+
+                    <!-- Tier 1.8: Dolby (仅网易云: 臻音全景 VIP) -->
+                    <Button x:Name="QualOptDolby" Tag="Dolby" Style="{StaticResource NavButtonStyle}" Padding="10,7" Click="QualityOption_Click">
+                        <Grid Width="200">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock x:Name="QualTitleDolby" Text="臻音全景" FontSize="12.5" FontWeight="SemiBold" Foreground="#F5F5F7"/>
+                                    <Border x:Name="QualBadgeDolby" Background="#28FA2D48" CornerRadius="4" Padding="4,0.5" Margin="6,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="QualBadgeTextDolby" Text="VIP" FontSize="9" FontWeight="Bold" Foreground="#FA2D48"/>
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock x:Name="QualSubDolby" Text="全景环绕声场体验" FontSize="10.5" Foreground="#80FFFFFF"/>
+                            </StackPanel>
+                            <TextBlock x:Name="CheckDolby" Text="✓" Foreground="#FF375F" FontWeight="Bold" FontSize="14"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        </Grid>
+                    </Button>
+
+                    <!-- Tier 2: Spatial (网易云: 高清臻音 VIP / QQ: 臻品全景声 超级会员) -->
                     <Button x:Name="QualOptSpatial" Tag="Spatial" Style="{StaticResource NavButtonStyle}" Padding="10,7" Click="QualityOption_Click">
                         <Grid Width="200">
                             <StackPanel>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock x:Name="QualTitleSpatial" Text="高清臻音" FontSize="12.5" FontWeight="SemiBold" Foreground="#F5F5F7"/>
-                                    <Border x:Name="QualBadgeSpatial" Background="#28E5B55C" CornerRadius="4" Padding="4,0.5" Margin="6,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock x:Name="QualBadgeTextSpatial" Text="SVIP" FontSize="9" FontWeight="Bold" Foreground="#E5B55C"/>
+                                    <Border x:Name="QualBadgeSpatial" Background="#28FA2D48" CornerRadius="4" Padding="4,0.5" Margin="6,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="QualBadgeTextSpatial" Text="VIP" FontSize="9" FontWeight="Bold" Foreground="#FA2D48"/>
                                     </Border>
                                 </StackPanel>
-                                <TextBlock x:Name="QualSubSpatial" Text="Spatial Audio 空间立体声" FontSize="10.5" Foreground="#80FFFFFF"/>
+                                <TextBlock x:Name="QualSubSpatial" Text="高清空间立体声" FontSize="10.5" Foreground="#80FFFFFF"/>
                             </StackPanel>
                             <TextBlock x:Name="CheckSpatial" Text="✓" Foreground="#FF375F" FontWeight="Bold" FontSize="14"
                                        HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed"/>
@@ -4238,7 +4873,7 @@
             </Grid>
         </Grid>
 
-        <!-- Apple Music Slide-Out Play Queue Drawer -->
+        <!-- Slide-Out Play Queue Drawer -->
         <Grid x:Name="QueueOverlay" Visibility="Collapsed" Background="#4806060C" Opacity="0"
               shell:WindowChrome.IsHitTestVisibleInChrome="True"
               MouseLeftButtonDown="QueueOverlayBackdrop_MouseDown">
@@ -4317,7 +4952,7 @@
                                             <RectangleGeometry Rect="0,0,34,34" RadiusX="8.5" RadiusY="8.5"/>
                                         </Border.Clip>
                                         <Image helpers:AsyncImage.DecodeSize="64" helpers:AsyncImage.Url="{Binding CoverUrl}"
-                                               Stretch="UniformToFill" RenderOptions.BitmapScalingMode="LowQuality"/>
+                                               Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                     </Border>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="4,0,8,0">
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -4351,8 +4986,29 @@
                                         <TextBlock Text="{Binding Artists}" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"
                                                    TextTrimming="CharacterEllipsis" Margin="0,1,0,0"/>
                                     </StackPanel>
-                                    <TextBlock Grid.Column="2" Text="{Binding DurationText}" FontSize="11"
-                                               Foreground="{DynamicResource ThemeTextSecondary}" VerticalAlignment="Center"/>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="↑" Width="24" Height="24" FontSize="11.5" FontWeight="SemiBold"
+                                                Foreground="{DynamicResource ThemeTextSecondary}"
+                                                ToolTip="置顶为下一首播放" Tag="{Binding}"
+                                                Click="QueuePinNextBtn_Click">
+                                            <Button.Style>
+                                                <Style TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Button.Style>
+                                        </Button>
+                                        <Button Content="✕" Width="24" Height="24" FontSize="10.5" Margin="2,0,2,0"
+                                                Foreground="{DynamicResource ThemeTextSecondary}"
+                                                ToolTip="从待播清单移除" Tag="{Binding}"
+                                                Style="{StaticResource IconButtonStyle}" Click="QueueRemoveBtn_Click"/>
+                                        <TextBlock Text="{Binding DurationText}" FontSize="11" Margin="4,0,0,0"
+                                                   Foreground="{DynamicResource ThemeTextSecondary}" VerticalAlignment="Center"/>
+                                    </StackPanel>
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
