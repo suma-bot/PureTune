@@ -75,7 +75,7 @@ internal static partial class Program
                         Check(root.GetProperty("encodeType").GetString() == (quality >= AudioQuality.Lossless ? "flac" : "mp3"), "wrong codec");
                         var header = root.GetProperty("header");
                         Check(header.GetProperty("os").GetString() == "pc", "os missing");
-                        Check(header.GetProperty("appver").GetString() == "3.1.17.204416", "appver missing");
+                        Check(header.GetProperty("appver").GetString() == "3.1.29.205117", "appver missing");
                         Check(header.GetProperty("osver").GetString() == "Microsoft-Windows-10-Professional-build-19045-64bit", "osver missing");
                         Check(header.GetProperty("channel").GetString() == "netease", "channel missing");
                         Check(header.GetProperty("requestId").GetString()!.Contains('_'), "request id missing");
@@ -169,7 +169,7 @@ internal static partial class Program
                         Check(Form(body)["type"] == "3" && !Form(body).ContainsKey("params"), "QR must use a plain type=3 form");
                         Check(Header(request, "User-Agent").Contains("NeteaseMusicDesktop"), "QR PC UA missing");
                         var initialCookies = Header(request, "Cookie");
-                        foreach (var field in new[] { "os=pc", "appver=3.1.17.204416", "channel=netease", "osver=Microsoft-Windows-10-Professional-build-19045-64bit" })
+                        foreach (var field in new[] { "os=pc", "appver=3.1.29.205117", "channel=netease", "osver=Microsoft-Windows-10-Professional-build-19045-64bit" })
                             Check(initialCookies.Contains(field), "first QR request lacks PC identity " + field);
                         Check(!initialCookies.Contains("MUSIC_U"), "first QR request reused active authentication");
                         var response = Json(new { code = 200, data = new { unikey = "fixture/key+1" }, cookie = "MUSIC_U=qr-candidate; __csrf=qr-csrf" });

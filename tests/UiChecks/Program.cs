@@ -162,7 +162,7 @@ internal static class Program
         using var pending = new CancellationTokenSource();
         var window = fixture.Window;
         var keyType = Nullable.GetUnderlyingType(Field(window, "_audioPrefetchKey").FieldType)!;
-        var key = Activator.CreateInstance(keyType, MusicSource.QQ, 42L, AudioQuality.ExHigh, 0, -1L, -1)!;
+        var key = Activator.CreateInstance(keyType, MusicSource.QQ, 42L, AudioQuality.ExHigh, 0, -1L)!;
         var prefetchedType = Field(window, "_prefetchedUrl").FieldType;
         var resolutionType = prefetchedType.GetConstructors().Single().GetParameters()[0].ParameterType;
         var resolution = Activator.CreateInstance(resolutionType, [key, "https://fixture.invalid/audio", AudioQuality.ExHigh, null])!;

@@ -85,7 +85,7 @@ internal static class MergeChecks
         Check(service.InsertNext(sameId) && service.Queue.SequenceEqual(new[] { a, sameId, tail }) && changes == 1,
             "upstream InsertNext preserves cross-source equal IDs and invalidates window prefetch");
         service.Mode = PlayMode.Shuffle;
-        Check(service.CyclePlayMode() == PlayMode.Heartbeat && service.CyclePlayMode() == PlayMode.Sequential,
+        Check(service.NextPlayMode(allowHeartbeat: true) == PlayMode.Heartbeat && service.NextPlayMode(allowHeartbeat: false) == PlayMode.Sequential,
             "upstream heartbeat mode remains in the playback mode cycle");
         Need(Wait(service.PlayUrlAsync(a, "resume-local", true, startPosition: TimeSpan.FromSeconds(30))), "resume-position open");
         int handle = Handle(Engine(service));

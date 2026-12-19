@@ -23,11 +23,22 @@ public sealed class QQMusicApiClient : IDisposable
 
     private readonly CookieContainer _cookies = new();
     private readonly HttpClient _http;
+    private readonly bool _persistStateEnabled;
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private const long RefreshIntervalSeconds = 12 * 3600;
+    private static readonly TimeSpan RefreshFailureCooldown = TimeSpan.FromMinutes(3);
     private string _uin = "0";
     private string _encryptedUin = string.Empty;
     private string _nickname = string.Empty;
     private string _avatarUrl = string.Empty;
     private int _loginType = 2; // 2 = QQ, 1 = 微信
+    private string _refreshKey = string.Empty;
+    private string _refreshToken = string.Empty;
+    private string _openId = string.Empty;
+    private string _unionId = string.Empty;
+    private long _musickeyCreateTime;
+    private DateTime _lastRefreshFailureUtc = DateTime.MinValue;
+    private DateTime _lastRefreshSuccessUtc = DateTime.MinValue;
     private bool _isVip;
     private string _vipLabel = string.Empty;
     private bool _profileSyncedThisSession;
@@ -65,6 +76,25 @@ public sealed class QQMusicApiClient : IDisposable
     /// <summary>VIP 身份文案（如「绿钻 VIP」「超级会员」）。</summary>
     public string VipLabel => string.IsNullOrEmpty(_vipLabel) ? (_isVip ? "绿钻 VIP" : string.Empty) : _vipLabel;
 
+    /// <summary>脱敏账号缓存键（单向 SHA-256 短哈希），用于隔离不同 QQ 账号的「我喜欢」等本地缓存，不含敏感凭据。</summary>
+    public string AccountCacheKey
+    {
+        get
+        {
+            var identity = !string.IsNullOrEmpty(_uin) && _uin != "0"
+                ? $"{_loginType}:{_uin}:{_encryptedUin}"
+                : !string.IsNullOrEmpty(_encryptedUin)
+                    ? $"{_loginType}:enc:{_encryptedUin}"
+                    : !string.IsNullOrEmpty(_openId)
+                        ? $"{_loginType}:oid:{_openId}"
+                        : string.Empty;
+            if (identity.Length == 0)
+                return "anon";
+            var bytes = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(identity));
+            return Convert.ToHexString(bytes, 0, 6).ToLowerInvariant();
+        }
+    }
+
     public QQMusicApiClient() : this(null, loadSavedState: true) { }
 
     /// <summary>Use an injected transport without reading the user's saved cookies or profile.</summary>
@@ -72,6 +102,7 @@ public sealed class QQMusicApiClient : IDisposable
 
     private QQMusicApiClient(HttpMessageHandler? handler, bool loadSavedState)
     {
+        _persistStateEnabled = loadSavedState;
         handler ??= ProxyFallbackHttpHandler.Create(
             _cookies,
             allowAutoRedirect: true,
@@ -105,6 +136,24 @@ public sealed class QQMusicApiClient : IDisposable
             _vipLabel = GetString(root, "vipLabel");
             if (root.TryGetProperty("loginType", out var lt) && lt.TryGetInt32(out var ltVal) && ltVal is 1 or 2)
                 _loginType = ltVal;
+            var uin = GetString(root, "uin");
+            if ((string.IsNullOrEmpty(_uin) || _uin == "0") && !string.IsNullOrEmpty(uin))
+                _uin = uin;
+            var refreshKey = GetString(root, "refreshKey");
+            if (string.IsNullOrEmpty(_refreshKey) && !string.IsNullOrEmpty(refreshKey))
+                _refreshKey = refreshKey;
+            var refreshToken = GetString(root, "refreshToken");
+            if (string.IsNullOrEmpty(_refreshToken) && !string.IsNullOrEmpty(refreshToken))
+                _refreshToken = refreshToken;
+            var openId = GetString(root, "openId");
+            if (string.IsNullOrEmpty(_openId) && !string.IsNullOrEmpty(openId))
+                _openId = openId;
+            var unionId = GetString(root, "unionId");
+            if (string.IsNullOrEmpty(_unionId) && !string.IsNullOrEmpty(unionId))
+                _unionId = unionId;
+            var createTime = GetLong(root, "musickeyCreateTime");
+            if (_musickeyCreateTime <= 0 && createTime > 0)
+                _musickeyCreateTime = createTime;
             // 清理旧版本误把微信 19 位 wxuin 拼进 QQ 头像链接的无效缓存
             if (_loginType == 1 && _avatarUrl.Contains("q1.qlogo.cn", StringComparison.OrdinalIgnoreCase))
                 _avatarUrl = string.Empty;
@@ -117,6 +166,8 @@ public sealed class QQMusicApiClient : IDisposable
 
     private void SaveCachedProfile()
     {
+        if (!_persistStateEnabled)
+            return;
         try
         {
             var dir = Path.GetDirectoryName(ProfilePath);
@@ -130,7 +181,9 @@ public sealed class QQMusicApiClient : IDisposable
                 ["encUin"] = _encryptedUin,
                 ["isVip"] = _isVip,
                 ["vipLabel"] = _vipLabel,
-                ["loginType"] = _loginType
+                ["loginType"] = _loginType,
+                ["uin"] = _uin,
+                ["musickeyCreateTime"] = _musickeyCreateTime
             }));
         }
         catch
@@ -138,12 +191,21 @@ public sealed class QQMusicApiClient : IDisposable
         }
     }
 
+    private static bool IsUnauthenticatedCode(int code) => code is 1000 or 2001 or 100000;
+
     /// <summary>拉一次 QQ 音乐账号的昵称、头像、VIP 身份与加密 UIN（同时兼容微信与 QQ 登录）。</summary>
-    public async Task<bool> LoadProfileAsync(CancellationToken ct = default)
+    public Task<bool> LoadProfileAsync(CancellationToken ct = default) => LoadProfileCoreAsync(isRetry: false, ct);
+
+    private async Task<bool> LoadProfileCoreAsync(bool isRetry, CancellationToken ct)
     {
         if (!HasCookie)
             return false;
         var revision = SessionRevision;
+
+        if (!isRetry)
+            await TryRefreshSessionAsync(force: false, ct);
+
+        bool sawUnauth = false;
 
         // 1) 首选 UnifiedHomepageSrv.GetHomepageHeader：微信/QQ 登录都能返回真实昵称、头像、EncryptedUin 与 VIP 图标
         try
@@ -152,7 +214,10 @@ public sealed class QQMusicApiClient : IDisposable
                 new Dictionary<string, object?>(), ct);
 
             if (revision != SessionRevision || !HasCookie) return false;
-            if (GetInt(hpDoc.RootElement, "req_1", "code") == 0 &&
+            int hpCode = GetInt(hpDoc.RootElement, "req_1", "code");
+            if (IsUnauthenticatedCode(hpCode))
+                sawUnauth = true;
+            if (hpCode == 0 &&
                 TryPath(hpDoc.RootElement, out var info, "req_1", "data", "Info"))
             {
                 if (TryPath(info, out var baseInfo, "BaseInfo"))
@@ -187,7 +252,10 @@ public sealed class QQMusicApiClient : IDisposable
                     new Dictionary<string, object?>(), ct);
 
                 if (revision != SessionRevision || !HasCookie) return false;
-                if (GetInt(baseDoc.RootElement, "req_1", "code") == 0 &&
+                int baseCode = GetInt(baseDoc.RootElement, "req_1", "code");
+                if (IsUnauthenticatedCode(baseCode))
+                    sawUnauth = true;
+                if (baseCode == 0 &&
                     TryPath(baseDoc.RootElement, out var uinfo, "req_1", "data", "info"))
                 {
                     var nick = GetString(uinfo, "nick");
@@ -212,11 +280,21 @@ public sealed class QQMusicApiClient : IDisposable
                     new Dictionary<string, object?> { ["EncUin"] = EncUin }, ct);
 
                 if (revision != SessionRevision || !HasCookie) return false;
+                int cardCode = GetInt(doc.RootElement, "req_1", "code");
+                if (IsUnauthenticatedCode(cardCode))
+                    sawUnauth = true;
                 FindProfileFields(doc.RootElement);
             }
             catch
             {
             }
+        }
+
+        bool hasProfileData = !string.IsNullOrEmpty(_nickname) || !string.IsNullOrEmpty(_avatarUrl) || !string.IsNullOrEmpty(_encryptedUin);
+        if (!isRetry && (sawUnauth || !hasProfileData))
+        {
+            if (await TryRefreshSessionAsync(force: true, ct))
+                return await LoadProfileCoreAsync(isRetry: true, ct);
         }
 
         // 4) 仅 QQ 号登录（5~12 位数字）才允许退回 q1.qlogo.cn，微信 19 位 wxuin 不能拼 QQ 头像接口
@@ -226,7 +304,7 @@ public sealed class QQMusicApiClient : IDisposable
         if (revision != SessionRevision || !HasCookie) return false;
         _profileSyncedThisSession = true;
 
-        if (!string.IsNullOrEmpty(_nickname) || !string.IsNullOrEmpty(_avatarUrl) || !string.IsNullOrEmpty(_encryptedUin))
+        if (hasProfileData || !string.IsNullOrEmpty(_avatarUrl))
         {
             SaveCachedProfile();
             return true;
@@ -434,14 +512,99 @@ public sealed class QQMusicApiClient : IDisposable
         if (!ApplyCookieString(raw))
             return false;
 
-        try
+        if (_persistStateEnabled)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(CookiePath)!);
-            File.WriteAllText(CookiePath, raw.Trim());
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(CookiePath)!);
+                File.WriteAllText(CookiePath, raw.Trim());
+            }
+            catch { }
         }
-        catch { }
 
         return true;
+    }
+
+    private void SetCookieValue(string name, string value)
+    {
+        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(value))
+            return;
+        try { _cookies.Add(new Cookie(name, value, "/", ".qq.com")); }
+        catch { }
+    }
+
+    private void SyncCredentialsFromCookies()
+    {
+        var refreshKey = ReadCookie("refresh_key", "https://u.y.qq.com");
+        if (!string.IsNullOrEmpty(refreshKey))
+            _refreshKey = refreshKey;
+        var refreshToken = ReadCookie("psrf_qqrefresh_token", "https://u.y.qq.com")
+                           ?? ReadCookie("refresh_token", "https://u.y.qq.com");
+        if (!string.IsNullOrEmpty(refreshToken))
+            _refreshToken = refreshToken;
+        if (string.IsNullOrEmpty(_refreshKey) && !string.IsNullOrEmpty(_refreshToken))
+            _refreshKey = _refreshToken;
+
+        var openId = ReadCookie("wxopenid", "https://u.y.qq.com")
+                     ?? ReadCookie("psrf_qqopenid", "https://u.y.qq.com")
+                     ?? ReadCookie("openid", "https://u.y.qq.com");
+        if (!string.IsNullOrEmpty(openId))
+            _openId = openId;
+
+        var unionId = ReadCookie("wxunionid", "https://u.y.qq.com")
+                      ?? ReadCookie("psrf_qqunionid", "https://u.y.qq.com")
+                      ?? ReadCookie("unionid", "https://u.y.qq.com");
+        if (!string.IsNullOrEmpty(unionId))
+            _unionId = unionId;
+
+        var createRaw = ReadCookie("psrf_musickey_createtime", "https://u.y.qq.com")
+                        ?? ReadCookie("musickey_createtime", "https://u.y.qq.com");
+        if (long.TryParse(createRaw, out var createTime) && createTime > 0)
+            _musickeyCreateTime = createTime;
+    }
+
+    private void ApplyAuthCredentials(
+        string? musicKey,
+        string? refreshKey,
+        string? refreshToken,
+        string? openId,
+        string? unionId,
+        long createTimeSeconds,
+        int loginType)
+    {
+        if (!string.IsNullOrEmpty(musicKey))
+        {
+            SetCookieValue("qm_keyst", musicKey);
+            SetCookieValue("qqmusic_key", musicKey);
+        }
+        if (!string.IsNullOrEmpty(refreshKey))
+        {
+            _refreshKey = refreshKey;
+            SetCookieValue("refresh_key", refreshKey);
+        }
+        if (!string.IsNullOrEmpty(refreshToken))
+        {
+            _refreshToken = refreshToken;
+            SetCookieValue(loginType == 2 ? "psrf_qqrefresh_token" : "refresh_token", refreshToken);
+        }
+        if (string.IsNullOrEmpty(_refreshKey) && !string.IsNullOrEmpty(_refreshToken))
+            _refreshKey = _refreshToken;
+
+        if (!string.IsNullOrEmpty(openId))
+        {
+            _openId = openId;
+            SetCookieValue(loginType == 1 ? "wxopenid" : "psrf_qqopenid", openId);
+        }
+        if (!string.IsNullOrEmpty(unionId))
+        {
+            _unionId = unionId;
+            SetCookieValue(loginType == 1 ? "wxunionid" : "psrf_qqunionid", unionId);
+        }
+
+        _musickeyCreateTime = createTimeSeconds > 0
+            ? createTimeSeconds
+            : DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        SetCookieValue("psrf_musickey_createtime", _musickeyCreateTime.ToString());
     }
 
     /// <summary>退出 QQ 音乐登录：清掉内存与磁盘上的 Cookie。</summary>
@@ -454,23 +617,36 @@ public sealed class QQMusicApiClient : IDisposable
         }
         catch { }
 
-        try
+        if (_persistStateEnabled)
         {
-            if (File.Exists(CookiePath))
-                File.Delete(CookiePath);
+            try
+            {
+                if (File.Exists(CookiePath))
+                    File.Delete(CookiePath);
+            }
+            catch { }
         }
-        catch { }
 
         _uin = "0";
         _loginType = 2;
         ResetCachedProfile();
+        _refreshKey = string.Empty;
+        _refreshToken = string.Empty;
+        _openId = string.Empty;
+        _unionId = string.Empty;
+        _musickeyCreateTime = 0;
+        _lastRefreshFailureUtc = DateTime.MinValue;
+        _lastRefreshSuccessUtc = DateTime.MinValue;
 
-        try
+        if (_persistStateEnabled)
         {
-            if (File.Exists(ProfilePath))
-                File.Delete(ProfilePath);
+            try
+            {
+                if (File.Exists(ProfilePath))
+                    File.Delete(ProfilePath);
+            }
+            catch { }
         }
-        catch { }
     }
 
     private bool ApplyCookieString(string raw)
@@ -500,8 +676,168 @@ public sealed class QQMusicApiClient : IDisposable
         foreach (Cookie cookie in jar) _cookies.Add(cookie);
         _uin = jar["wxuin"]?.Value ?? jar["uin"]?.Value ?? "0";
         _loginType = jar["wxuin"] == null ? 2 : 1;
+        _refreshKey = jar["refresh_key"]?.Value ?? string.Empty;
+        _refreshToken = jar["psrf_qqrefresh_token"]?.Value ?? jar["refresh_token"]?.Value ?? string.Empty;
+        _openId = jar["wxopenid"]?.Value ?? jar["psrf_qqopenid"]?.Value ?? jar["openid"]?.Value ?? string.Empty;
+        _unionId = jar["wxunionid"]?.Value ?? jar["psrf_qqunionid"]?.Value ?? jar["unionid"]?.Value ?? string.Empty;
+        _musickeyCreateTime = long.TryParse(
+            jar["psrf_musickey_createtime"]?.Value ?? jar["musickey_createtime"]?.Value, out var ts) && ts > 0 ? ts : 0;
+        if (string.IsNullOrEmpty(_refreshKey) && !string.IsNullOrEmpty(_refreshToken))
+            _refreshKey = _refreshToken;
         ResetCachedProfile();
         return true;
+    }
+
+    private bool NeedsScheduledRefresh()
+    {
+        if (_musickeyCreateTime <= 0)
+            return true;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        return now - _musickeyCreateTime >= RefreshIntervalSeconds;
+    }
+
+    /// <summary>
+    /// 基于官方 refresh_key / refresh_token 静默续期 QQ / 微信登录态。
+    /// 使用 SemaphoreSlim 串行化防止一次性 refresh_key 竞态失效；失败绝不清空本地 Cookie。
+    /// </summary>
+    public async Task<bool> TryRefreshSessionAsync(bool force = false, CancellationToken ct = default)
+    {
+        if (!HasCookie)
+            return false;
+        SyncCredentialsFromCookies();
+        var availableRefreshKey = !string.IsNullOrEmpty(_refreshKey) ? _refreshKey : _refreshToken;
+        if (string.IsNullOrEmpty(availableRefreshKey))
+            return false;
+        if (!force && !NeedsScheduledRefresh())
+            return false;
+        if (DateTime.UtcNow - _lastRefreshFailureUtc < RefreshFailureCooldown)
+            return false;
+
+        await _refreshGate.WaitAsync(ct);
+        try
+        {
+            if (!HasCookie)
+                return false;
+            // 若刚刚已有并发请求成功续期，直接复用新票据，避免重复消耗一次性 refresh_key
+            if (DateTime.UtcNow - _lastRefreshSuccessUtc < TimeSpan.FromMinutes(1))
+                return true;
+            if (!force && !NeedsScheduledRefresh())
+                return false;
+            if (DateTime.UtcNow - _lastRefreshFailureUtc < RefreshFailureCooldown)
+                return false;
+
+            SyncCredentialsFromCookies();
+            var refreshKey = !string.IsNullOrEmpty(_refreshKey) ? _refreshKey : _refreshToken;
+            if (string.IsNullOrEmpty(refreshKey))
+                return false;
+
+            var currentMusicKey = ReadCookie("qm_keyst", "https://u.y.qq.com")
+                                  ?? ReadCookie("qqmusic_key", "https://u.y.qq.com")
+                                  ?? string.Empty;
+            var uinStr = NormalizeUin(_uin);
+            var musicId = long.TryParse(uinStr, out var parsedUid) ? parsedUid : 0;
+
+            var comm = new Dictionary<string, object?>
+            {
+                ["tmeAppID"] = "qqmusic",
+                ["tmeLoginType"] = _loginType,
+                ["ct"] = 11,
+                ["cv"] = 14090008,
+                ["v"] = 14090008,
+                ["format"] = "json",
+                ["uin"] = uinStr,
+                ["qq"] = uinStr,
+                ["authst"] = currentMusicKey
+            };
+            if (_loginType == 1 && !string.IsNullOrEmpty(_openId))
+                comm["openid"] = _openId;
+
+            var param = new Dictionary<string, object?>
+            {
+                ["musicid"] = musicId,
+                ["musickey"] = currentMusicKey,
+                ["refresh_key"] = refreshKey,
+                ["loginMode"] = _loginType == 1 ? 1 : 2,
+                ["strAppid"] = _loginType == 1 ? WxAppId : "716027609"
+            };
+            if (!string.IsNullOrEmpty(_refreshToken))
+                param["refresh_token"] = _refreshToken;
+            if (!string.IsNullOrEmpty(_openId))
+                param["openid"] = _openId;
+            if (!string.IsNullOrEmpty(_unionId))
+                param["unionid"] = _unionId;
+
+            var body = new Dictionary<string, object?>
+            {
+                ["comm"] = comm,
+                ["req_1"] = new Dictionary<string, object?>
+                {
+                    ["module"] = "music.login.LoginServer",
+                    ["method"] = "Login",
+                    ["param"] = param
+                }
+            };
+
+            using var doc = await PostJsonAsync(body, ct);
+            if (!TryPath(doc.RootElement, out var req1, "req_1"))
+            {
+                _lastRefreshFailureUtc = DateTime.UtcNow;
+                DiagnosticLogger.Warn("QQAuth", "Refresh failed (code=missing_req1)");
+                return false;
+            }
+
+            int code = GetInt(req1, "code");
+            if (code != 0 || !req1.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+            {
+                _lastRefreshFailureUtc = DateTime.UtcNow;
+                DiagnosticLogger.Warn("QQAuth", $"Refresh failed (code={code})");
+                return false;
+            }
+
+            var newMusicKey = GetString(data, "musickey");
+            if (string.IsNullOrEmpty(newMusicKey))
+            {
+                _lastRefreshFailureUtc = DateTime.UtcNow;
+                DiagnosticLogger.Warn("QQAuth", "Refresh failed (code=empty_musickey)");
+                return false;
+            }
+
+            var newRefreshKey = GetString(data, "refresh_key");
+            var newRefreshToken = GetString(data, "refresh_token");
+            var newOpenId = GetString(data, "openid");
+            var newUnionId = GetString(data, "unionid");
+            var newCreateTime = GetLong(data, "musickeyCreateTime");
+
+            ApplyAuthCredentials(
+                newMusicKey,
+                newRefreshKey,
+                newRefreshToken,
+                newOpenId,
+                newUnionId,
+                newCreateTime,
+                _loginType);
+
+            _lastRefreshFailureUtc = DateTime.MinValue;
+            _lastRefreshSuccessUtc = DateTime.UtcNow;
+            PersistCookies();
+            SaveCachedProfile();
+            DiagnosticLogger.Info("QQAuth", "Session refreshed successfully");
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _lastRefreshFailureUtc = DateTime.UtcNow;
+            DiagnosticLogger.Warn("QQAuth", $"Refresh failed ({ex.GetType().Name})");
+            return false;
+        }
+        finally
+        {
+            _refreshGate.Release();
+        }
     }
 
     // ---------- 扫码登录 ----------
@@ -650,12 +986,35 @@ public sealed class QQMusicApiClient : IDisposable
             {
                 return false;
             }
+
+            string? musicKey = null;
+            string? refreshKey = null;
+            string? refreshToken = null;
+            string? openId = null;
+            string? unionId = null;
+            long createTime = 0;
+
+            if (req1.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+            {
+                musicKey = GetString(data, "musickey");
+                refreshKey = GetString(data, "refresh_key");
+                refreshToken = GetString(data, "refresh_token");
+                openId = GetString(data, "openid");
+                unionId = GetString(data, "unionid");
+                createTime = GetLong(data, "musickeyCreateTime");
+                var musicId = GetLong(data, "musicid");
+                if (musicId > 0)
+                    uin = musicId.ToString();
+            }
+
+            SyncCredentialsFromCookies();
+            ApplyAuthCredentials(musicKey, refreshKey, refreshToken, openId, unionId, createTime, loginType: 2);
         }
 
         ResetCachedProfile();
-        PersistCookies();
         _uin = uin;
         _loginType = 2;
+        PersistCookies();
         SaveCachedProfile();
         return HasCookie;
     }
@@ -763,39 +1122,25 @@ public sealed class QQMusicApiClient : IDisposable
         {
             ResetCachedProfile();
             var musicKey = GetString(data, "musickey");
+            var refreshKey = GetString(data, "refresh_key");
+            var refreshToken = GetString(data, "refresh_token");
+            var createTime = GetLong(data, "musickeyCreateTime");
+            var expiredAt = GetLong(data, "expired_at");
             var musicId = GetLong(data, "musicid");
             var openId = GetString(data, "openid");
             var unionId = GetString(data, "unionid");
             var nick = GetString(data, "nick");
             var head = GetString(data, "headimgurl");
 
-            if (!string.IsNullOrEmpty(musicKey))
-            {
-                try
-                {
-                    _cookies.Add(new Cookie("qm_keyst", musicKey, "/", ".qq.com"));
-                    _cookies.Add(new Cookie("qqmusic_key", musicKey, "/", ".qq.com"));
-                }
-                catch { }
-            }
             if (musicId > 0)
             {
                 _uin = musicId.ToString();
-                try
-                {
-                    _cookies.Add(new Cookie("wxuin", _uin, "/", ".qq.com"));
-                    _cookies.Add(new Cookie("uin", _uin, "/", ".qq.com"));
-                }
-                catch { }
+                SetCookieValue("wxuin", _uin);
+                SetCookieValue("uin", _uin);
             }
-            if (!string.IsNullOrEmpty(openId))
-            {
-                try { _cookies.Add(new Cookie("wxopenid", openId, "/", ".qq.com")); } catch { }
-            }
-            if (!string.IsNullOrEmpty(unionId))
-            {
-                try { _cookies.Add(new Cookie("wxunionid", unionId, "/", ".qq.com")); } catch { }
-            }
+            if (expiredAt > 0)
+                SetCookieValue("psrf_access_token_expiresAt", expiredAt.ToString());
+            ApplyAuthCredentials(musicKey, refreshKey, refreshToken, openId, unionId, createTime, loginType: 1);
             if (!string.IsNullOrEmpty(nick)) _nickname = nick;
             if (!string.IsNullOrEmpty(head)) _avatarUrl = NormalizeImageUrl(head);
         }
@@ -809,6 +1154,8 @@ public sealed class QQMusicApiClient : IDisposable
     /// <summary>把内存里的音乐站 Cookie 序列化落盘，下次启动直接复用。</summary>
     private void PersistCookies()
     {
+        if (!_persistStateEnabled)
+            return;
         var parts = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var host in new[] { "https://u.y.qq.com", "https://y.qq.com", "https://graph.qq.com" })
@@ -1517,14 +1864,22 @@ public sealed class QQMusicApiClient : IDisposable
     }
 
     /// <summary>拉"我喜欢" + 自建歌单 + 收藏的他人歌单（只要列表，不含歌曲）。</summary>
-    public async Task<List<PlaylistItem>> GetUserPlaylistsAsync(CancellationToken ct = default)
+    public Task<List<PlaylistItem>> GetUserPlaylistsAsync(CancellationToken ct = default)
+        => GetUserPlaylistsCoreAsync(isRetry: false, ct);
+
+    private async Task<List<PlaylistItem>> GetUserPlaylistsCoreAsync(bool isRetry, CancellationToken ct)
     {
         var result = new List<PlaylistItem>();
+        bool sawUnauth = false;
 
         try
         {
             using var doc = await PostAndroidAsync("music.musicasset.PlaylistBaseRead", "GetPlaylistByUin",
                 new { uin = _uin }, ct);
+
+            int baseCode = GetInt(doc.RootElement, "req_1", "code");
+            if (IsUnauthenticatedCode(baseCode))
+                sawUnauth = true;
 
             foreach (var p in Children(doc.RootElement, "req_1", "data", "v_playlist"))
             {
@@ -1566,6 +1921,9 @@ public sealed class QQMusicApiClient : IDisposable
         {
             // 自建歌单失败不影响收藏列表
         }
+
+        if (!isRetry && sawUnauth && await TryRefreshSessionAsync(force: true, ct))
+            return await GetUserPlaylistsCoreAsync(isRetry: true, ct);
 
         try
         {
@@ -1609,7 +1967,10 @@ public sealed class QQMusicApiClient : IDisposable
     }
 
     /// <summary>取一个 QQ 歌单的歌曲；"我喜欢" 走 dirid=201 + disstid=0。</summary>
-    public async Task<List<TrackItem>> GetPlaylistSongsAsync(string externalId, int dirId = 0, CancellationToken ct = default)
+    public Task<List<TrackItem>> GetPlaylistSongsAsync(string externalId, int dirId = 0, CancellationToken ct = default)
+        => GetPlaylistSongsCoreAsync(externalId, dirId, isRetry: false, ct);
+
+    private async Task<List<TrackItem>> GetPlaylistSongsCoreAsync(string externalId, int dirId, bool isRetry, CancellationToken ct)
     {
         bool liked = string.Equals(externalId, "liked", StringComparison.OrdinalIgnoreCase);
         long disstid = liked ? 0 : long.TryParse(externalId, out var d) ? d : 0;
@@ -1627,8 +1988,9 @@ public sealed class QQMusicApiClient : IDisposable
         };
 
         // 歌单是分页的：一页最多 100 首，一直翻到 total_song_num 为止，
-        // 否则"我喜欢"永远只显示 100 首。
+        // 同时按 songmid 去重，防止翻页期间增删歌曲引起列表平移重复。
         var songs = new List<TrackItem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         int total = 0;
         int begin = 0;
         const int maxSongs = 4000;
@@ -1643,6 +2005,8 @@ public sealed class QQMusicApiClient : IDisposable
             if (code != 0)
             {
                 if (songs.Count > 0) break;
+                if (!isRetry && IsUnauthenticatedCode(code) && await TryRefreshSessionAsync(force: true, ct))
+                    return await GetPlaylistSongsCoreAsync(externalId, dirId, isRetry: true, ct);
                 throw new InvalidOperationException($"QQ 音乐歌单读取失败（code {code}）");
             }
 
@@ -1651,20 +2015,25 @@ public sealed class QQMusicApiClient : IDisposable
                 && totalEl.TryGetInt32(out var totalValue))
                 total = totalValue;
 
+            int rawCount = 0;
             int added = 0;
             foreach (var s in Children(doc.RootElement, "req_1", "data", "songlist"))
             {
+                rawCount++;
                 var track = MapSong(s);
                 if (track == null) continue;
+                if (!string.IsNullOrEmpty(track.ExternalId) && !seen.Add(track.ExternalId))
+                    continue;
+                track.Index = songs.Count + 1;
                 songs.Add(track);
                 added++;
             }
 
-            if (added == 0) break;
+            if (rawCount == 0 || added == 0) break;
 
             begin += PageSize;
             if ((total > 0 && begin >= total) || begin >= maxSongs) break;
-            if (added < PageSize && total <= 0) break;
+            if (rawCount < PageSize && total <= 0) break;
         }
 
         return songs;
@@ -1752,6 +2121,7 @@ public sealed class QQMusicApiClient : IDisposable
         return new TrackItem
         {
             Id = songId > 0 ? -songId : -Math.Abs(StableHash(mid)),
+            IsSyntheticQqId = songId <= 0,
             Source = MusicSource.QQ,
             ExternalId = mid,
             MediaMid = mediaMid,
@@ -1976,6 +2346,46 @@ public sealed class QQMusicApiClient : IDisposable
         return result;
     }
 
+    /// <summary>私人雷达：用于 QQ 音乐心动模式相似推荐（每页 10 首，可按 mid 去重后翻页）。</summary>
+    public async Task<List<TrackItem>> GetRadarSongsAsync(int page = 1, IReadOnlyList<long>? seeds = null, IReadOnlyList<long>? favSongs = null, CancellationToken ct = default)
+    {
+        var result = new List<TrackItem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        try
+        {
+            var param = new Dictionary<string, object?>
+            {
+                ["Page"] = page,
+                ["ReqType"] = 0,
+                ["FavSongs"] = favSongs?.ToArray() ?? Array.Empty<long>(),
+                ["EntranceSongs"] = seeds?.ToArray() ?? Array.Empty<long>()
+            };
+
+            using var doc = await PostPublicAsync("music.recommend.TrackRelationServer", "GetRadarSong", param, ct);
+
+            if (GetInt(doc.RootElement, "req_1", "code") != 0)
+                return result;
+
+            foreach (var wrap in Children(doc.RootElement, "req_1", "data", "VecSongs"))
+            {
+                if (!wrap.TryGetProperty("Track", out var t))
+                    continue;
+
+                var track = MapSong(t);
+                if (track == null || string.IsNullOrEmpty(track.ExternalId))
+                    continue;
+
+                if (seen.Add(track.ExternalId))
+                    result.Add(track);
+            }
+        }
+        catch
+        {
+        }
+
+        return result;
+    }
     /// <summary>排行榜歌曲。song[] 里没有 mid，必须用同下标的 songInfoList 来映射。</summary>
     public async Task<List<TrackItem>> GetChartSongsAsync(int topId, int offset = 0, int num = 50, CancellationToken ct = default)
     {

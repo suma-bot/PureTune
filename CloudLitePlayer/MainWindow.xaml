@@ -6,7 +6,7 @@
         xmlns:helpers="clr-namespace:CloudLitePlayer.Helpers"
         xmlns:services="clr-namespace:CloudLitePlayer.Services"
         Title="PureTune"
-        FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+        FontFamily="Segoe UI, Microsoft YaHei UI"
         Icon="Assets/app.ico"
         Width="1160" Height="740"
         MinWidth="920" MinHeight="600"
@@ -14,7 +14,7 @@
         Background="#09090D"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
-        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextFormattingMode="Ideal"
         TextOptions.TextRenderingMode="ClearType"
         TextOptions.TextHintingMode="Fixed"
         RenderOptions.ClearTypeHint="Enabled"
@@ -129,7 +129,7 @@
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
                     <Setter Property="Opacity" Value="1.0"/>
-                    <Setter Property="BorderBrush" Value="#66FF375F"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource ThemeAccentEdgeBrush}"/>
                 </Trigger>
             </Style.Triggers>
         </Style>
@@ -224,6 +224,8 @@
         <!-- Track ListBoxItem Style -->
         <Style x:Key="TrackListItemStyle" TargetType="ListBoxItem">
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Height" Value="50"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Margin" Value="0,1"/>
             <Setter Property="Background" Value="Transparent"/>
@@ -248,8 +250,8 @@
                                 <Setter TargetName="RowBd" Property="BorderBrush" Value="{DynamicResource ThemeAccentBrush}"/>
                             </DataTrigger>
                             <DataTrigger Binding="{Binding IsPlaying}" Value="True">
-                                <Setter TargetName="RowBd" Property="Background" Value="#26FF375F"/>
-                                <Setter TargetName="RowBd" Property="BorderBrush" Value="#4CFF375F"/>
+                                <Setter TargetName="RowBd" Property="Background" Value="{DynamicResource ThemeAccentSoftBrush}"/>
+                                <Setter TargetName="RowBd" Property="BorderBrush" Value="{DynamicResource ThemeAccentEdgeBrush}"/>
                             </DataTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -302,7 +304,7 @@
     <Grid x:Name="RootGrid" Background="#0A0A0E">
         <!-- Ambient + Crossfade Surface Glass + 1:1 Native Pixel Dither Backdrop (0 real-time BlurEffect) -->
         <Grid x:Name="ShellAmbientHost" IsHitTestVisible="False">
-            <Border>
+            <Border x:Name="ShellBaseLayer">
                 <Border.Background>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
                         <GradientStop x:Name="ShellAmbientStart" Color="#2C1B28" Offset="0"/>
@@ -481,10 +483,10 @@
                                                 <TextBlock Grid.Column="0" Text="🔍" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"
                                                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                                 <TextBox x:Name="PlaylistFilterBox" Grid.Column="1" Background="Transparent" BorderThickness="0"
-                                                         Foreground="{DynamicResource ThemeTextPrimary}" CaretBrush="{DynamicResource ThemeAccentBrush}" FontSize="12" VerticalContentAlignment="Center"
+                                                         Foreground="{DynamicResource ThemeTextPrimary}" CaretBrush="{DynamicResource ThemeAccentBrush}" FontSize="12" Padding="0" VerticalContentAlignment="Center"
                                                          TextChanged="PlaylistFilterBox_TextChanged"/>
-                                                <TextBlock x:Name="PlaylistFilterPlaceholder" Grid.Column="1" Text="在歌单内搜索..."
-                                                           Foreground="{DynamicResource ThemeTextSecondary}" FontSize="11.5" VerticalAlignment="Center"
+                                                <TextBlock x:Name="PlaylistFilterPlaceholder" Grid.Column="1" Text="在歌单内搜索..." Margin="6,0,0,0"
+                                                           Foreground="{DynamicResource ThemeTextSecondary}" FontSize="12" VerticalAlignment="Center"
                                                            IsHitTestVisible="False"/>
                                                 <Button x:Name="ClearFilterBtn" Grid.Column="2" Content="✕" FontSize="10.5" Width="24" Height="24"
                                                         Margin="0,0,4,0" Foreground="{DynamicResource ThemeTextSecondary}" Visibility="Collapsed"
@@ -686,7 +688,7 @@
                         </StackPanel>
                     </ScrollViewer>
 
-                    <!-- Apple Music Style Artist Profile View (Centered Hero + Latest Release + Top 9 + Albums) -->
+                    <!-- Artist Profile View (Centered Hero + Latest Release + Top 9 + Albums) -->
                     <ScrollViewer x:Name="ArtistProfileView" Grid.Row="1" VerticalScrollBarVisibility="Auto"
                                   Visibility="Collapsed" Padding="0">
                         <StackPanel Margin="296,52,28,116">
@@ -990,7 +992,7 @@
                                     <ColumnDefinition Width="62"/>
                                     <ColumnDefinition Width="34"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="#" FontSize="12" FontFamily="Segoe UI Variable Text, Segoe UI" Foreground="{DynamicResource ThemeTextSecondary}" HorizontalAlignment="Center"/>
+                                <TextBlock Grid.Column="0" Text="#" FontSize="12" FontFamily="Segoe UI, Microsoft YaHei UI" Foreground="{DynamicResource ThemeTextSecondary}" HorizontalAlignment="Center"/>
                                 <TextBlock Grid.Column="1" Text="标题" FontSize="12" Foreground="{DynamicResource ThemeTextSecondary}"/>
                                 <TextBlock Grid.Column="2" Text="歌手" FontSize="12" Foreground="{DynamicResource ThemeTextSecondary}"/>
                                 <TextBlock Grid.Column="3" Text="专辑" FontSize="12" Foreground="{DynamicResource ThemeTextSecondary}"/>
@@ -1049,7 +1051,7 @@
                                             </Button.Style>
                                             <Grid Width="30" Height="18">
                                                 <!-- Track Index Number (01, 02... uniform tabular font; hidden on row hover or when playing) -->
-                                                <TextBlock Text="{Binding IndexText}" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="12.5"
+                                                <TextBlock Text="{Binding IndexText}" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12.5"
                                                            Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource ThemeTextSecondary}"
                                                            HorizontalAlignment="Center" VerticalAlignment="Center">
                                                     <TextBlock.Style>
@@ -1098,7 +1100,7 @@
                                                             </Style.Triggers>
                                                         </Style>
                                                     </StackPanel.Style>
-                                                    <Border Width="2.8" Height="5" VerticalAlignment="Bottom" CornerRadius="1.4" Background="#FF375F" Margin="0,0,2,0">
+                                                    <Border Width="2.8" Height="5" VerticalAlignment="Bottom" CornerRadius="1.4" Background="{DynamicResource ThemeAccentBrush}" Margin="0,0,2,0">
                                                         <Border.Style>
                                                             <Style TargetType="Border">
                                                                 <Style.Triggers>
@@ -1118,7 +1120,7 @@
                                                             </Style>
                                                         </Border.Style>
                                                     </Border>
-                                                    <Border Width="2.8" Height="11.5" VerticalAlignment="Bottom" CornerRadius="1.4" Background="#FF375F" Margin="0,0,2,0">
+                                                    <Border Width="2.8" Height="11.5" VerticalAlignment="Bottom" CornerRadius="1.4" Background="{DynamicResource ThemeAccentBrush}" Margin="0,0,2,0">
                                                         <Border.Style>
                                                             <Style TargetType="Border">
                                                                 <Style.Triggers>
@@ -1138,7 +1140,7 @@
                                                             </Style>
                                                         </Border.Style>
                                                     </Border>
-                                                    <Border Width="2.8" Height="7" VerticalAlignment="Bottom" CornerRadius="1.4" Background="#FF375F">
+                                                    <Border Width="2.8" Height="7" VerticalAlignment="Bottom" CornerRadius="1.4" Background="{DynamicResource ThemeAccentBrush}">
                                                         <Border.Style>
                                                             <Style TargetType="Border">
                                                                 <Style.Triggers>
@@ -1191,7 +1193,7 @@
                                                             <Setter Property="Foreground" Value="{DynamicResource ThemeTextPrimary}"/>
                                                             <Style.Triggers>
                                                                 <DataTrigger Binding="{Binding IsPlaying}" Value="True">
-                                                                    <Setter Property="Foreground" Value="#FF375F"/>
+                                                                    <Setter Property="Foreground" Value="{DynamicResource ThemeAccentBrush}"/>
                                                                     <Setter Property="FontWeight" Value="SemiBold"/>
                                                                 </DataTrigger>
                                                             </Style.Triggers>
@@ -1316,7 +1318,7 @@
                                                                 <Style.Triggers>
                                                                     <DataTrigger Binding="{Binding IsLiked}" Value="True">
                                                                         <Setter Property="Data" Value="{StaticResource IconHeartFilledGeometry}"/>
-                                                                        <Setter Property="Fill" Value="#FF375F"/>
+                                                                        <Setter Property="Fill" Value="{DynamicResource ThemeAccentBrush}"/>
                                                                     </DataTrigger>
                                                                 </Style.Triggers>
                                                             </Style>
@@ -1325,7 +1327,7 @@
                                                 </Viewbox>
                                             </Button>
                                         </StackPanel>
-                                        <TextBlock Grid.Column="5" Text="{Binding DurationText}" FontFamily="Segoe UI Variable Text, Segoe UI"
+                                        <TextBlock Grid.Column="5" Text="{Binding DurationText}" FontFamily="Segoe UI, Microsoft YaHei UI"
                                                    Typography.NumeralAlignment="Tabular" FontSize="12.5" Foreground="{DynamicResource ThemeTextSecondary}"
                                                    HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                         <Button Grid.Column="6" Margin="4,0,0,0" Width="28" Height="28" Style="{StaticResource IconButtonStyle}"
@@ -1528,12 +1530,14 @@
                 </Border>
                 <Border x:Name="TopRightControlsBorder"
                         CornerRadius="16"
+                        SnapsToDevicePixels="False"
                         Background="{DynamicResource ThemeSettingsBgBrush}"
                         BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1"
                         RenderOptions.ClearTypeHint="Enabled"
                         shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <Grid>
-                    <Border x:Name="TopRightControlsInnerSpecular" CornerRadius="15" BorderThickness="1"
+                    <Border x:Name="TopRightControlsInnerSpecular" CornerRadius="15" BorderThickness="0.85"
+                            SnapsToDevicePixels="False"
                             Background="Transparent" IsHitTestVisible="False" Visibility="Collapsed"/>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="4,2">
                     <Button x:Name="TopUpdateAvailableBtn" Height="24" Padding="9,0" Margin="2,0,3,0"
@@ -1602,6 +1606,7 @@
                 </Grid.RenderTransform>
                 <Border x:Name="CollapsedRailShadowBorder" CornerRadius="22" Margin="1" Background="Transparent" IsHitTestVisible="False"/>
                 <Border x:Name="CollapsedRailBorder" CornerRadius="22" Background="Transparent"
+                        SnapsToDevicePixels="False"
                         BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1"
                         RenderOptions.ClearTypeHint="Enabled">
                     <Grid>
@@ -1609,6 +1614,7 @@
                         <Grid.Clip>
                             <RectangleGeometry x:Name="CollapsedRailGlassClip" Rect="0,0,62,700" RadiusX="21" RadiusY="21"/>
                         </Grid.Clip>
+                        <Border x:Name="CollapsedRailBaseLayer" Background="{Binding Background, ElementName=ShellBaseLayer}"/>
                         <Border x:Name="CollapsedRailGlassPrev" Opacity="0">
                             <Border.Background>
                                 <ImageBrush x:Name="CollapsedRailGlassPrevBrush" Stretch="Fill" ViewboxUnits="RelativeToBoundingBox" Viewbox="0,0,0.06,1"/>
@@ -1621,7 +1627,7 @@
                         </Border>
                         <!-- Real-Time Live-Sampled Glass behind Collapsed Rail (Active ONLY in High mode, LowQuality + Aliased for max FPS) -->
                         <Rectangle x:Name="CollapsedRailLiveBackdrop" Margin="-24" Visibility="Collapsed" IsHitTestVisible="False"
-                                   RenderOptions.BitmapScalingMode="LowQuality" RenderOptions.EdgeMode="Aliased">
+                                   RenderOptions.BitmapScalingMode="Linear">
                             <Rectangle.Fill>
                                 <VisualBrush x:Name="CollapsedRailLiveBrush"
                                              RenderOptions.BitmapScalingMode="LowQuality"
@@ -1918,6 +1924,7 @@
                 </Grid.RenderTransform>
                 <Border x:Name="SidebarShadowBorder" CornerRadius="22" Margin="1" Background="Transparent" IsHitTestVisible="False"/>
                 <Border x:Name="UnifiedSidebar" CornerRadius="22"
+                        SnapsToDevicePixels="False"
                         Background="Transparent" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1"
                         RenderOptions.ClearTypeHint="Enabled"
                         SizeChanged="FloatingGlass_SizeChanged"
@@ -1928,6 +1935,7 @@
                         <Grid.Clip>
                             <RectangleGeometry x:Name="SidebarGlassClip" Rect="0,0,246,700" RadiusX="21" RadiusY="21"/>
                         </Grid.Clip>
+                        <Border x:Name="SidebarBaseLayer" Background="{Binding Background, ElementName=ShellBaseLayer}"/>
                         <Border x:Name="SidebarGlassPrev" Opacity="0">
                             <Border.Background>
                                 <ImageBrush x:Name="SidebarGlassPrevBrush" Stretch="Fill" ViewboxUnits="RelativeToBoundingBox" Viewbox="0,0,0.22,1"/>
@@ -1939,7 +1947,7 @@
                             </Border.Background>
                         </Border>
                         <Rectangle x:Name="SidebarLiveBackdrop" Margin="-24" Visibility="Collapsed" IsHitTestVisible="False"
-                                   RenderOptions.BitmapScalingMode="LowQuality" RenderOptions.EdgeMode="Aliased">
+                                   RenderOptions.BitmapScalingMode="Linear">
                             <Rectangle.Fill>
                                 <VisualBrush x:Name="SidebarLiveBrush"
                                              RenderOptions.BitmapScalingMode="LowQuality"
@@ -2077,6 +2085,7 @@
                             </Border.Effect>
                         </Border>
                         <Border x:Name="SearchBarBorder" Margin="12,1,12,1" Height="34" CornerRadius="17"
+                                SnapsToDevicePixels="False"
                                 Background="Transparent" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1"
                                 Visibility="Visible" shell:WindowChrome.IsHitTestVisibleInChrome="True">
                             <Grid>
@@ -2096,7 +2105,8 @@
                                 </Border>
                                 <Border x:Name="SearchGlassTint" Background="{DynamicResource ThemeSurfaceBrush}"/>
                             </Grid>
-                            <Border x:Name="SearchBarInnerSpecular" CornerRadius="16" BorderThickness="1"
+                            <Border x:Name="SearchBarInnerSpecular" CornerRadius="16" BorderThickness="0.85"
+                                    SnapsToDevicePixels="False"
                                     Background="Transparent" IsHitTestVisible="False" Visibility="Collapsed"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -2105,10 +2115,10 @@
                                     <ColumnDefinition Width="30"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBox x:Name="SearchBox" Grid.Column="0" Background="Transparent" BorderThickness="0"
-                                         Foreground="{DynamicResource ThemeTextPrimary}" CaretBrush="#FF375F" FontSize="13" Margin="11,0,0,0"
+                                         Foreground="{DynamicResource ThemeTextPrimary}" CaretBrush="#FF375F" FontSize="13" Padding="0" Margin="11,0,0,0"
                                          VerticalContentAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True"
                                          KeyDown="SearchBox_KeyDown"/>
-                                <TextBlock x:Name="SearchPlaceholder" Grid.Column="0" Text="搜索" Margin="13,0,0,0"
+                                <TextBlock x:Name="SearchPlaceholder" Grid.Column="0" Text="搜索" Margin="16,0,0,0"
                                            Foreground="{DynamicResource ThemeTextSecondary}" FontSize="13" VerticalAlignment="Center"
                                            IsHitTestVisible="False"/>
                                 <Button x:Name="SearchClearBtn" Grid.Column="1" Content="✕" FontSize="10" Width="22" Height="22"
@@ -2265,7 +2275,7 @@
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <Border x:Name="NavStatsIndicator" Grid.Column="0" Width="3" Height="18" CornerRadius="1.5"
-                                        Background="#FF375F" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
+                                        Background="{DynamicResource ThemeAccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0"/>
                                 <Viewbox Grid.Column="1" Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <Canvas Width="24" Height="24">
                                         <Path x:Name="NavStatsGlyph" Stroke="{DynamicResource ThemeTextPrimary}" StrokeThickness="1.8"
@@ -2622,13 +2632,14 @@
                 <Grid.RenderTransform>
                     <TranslateTransform x:Name="TopPlayerBarTranslate" X="0"/>
                 </Grid.RenderTransform>
-                <!-- Decoupled GPU-cached shadow-only sibling so bottom pill text stays ClearType-sharp at 0ms shadow cost -->
-                <Border x:Name="PlayerPillShadowBorder" CornerRadius="28" Margin="1" Background="{DynamicResource ThemeSurfaceBrush}" CacheMode="BitmapCache" IsHitTestVisible="False">
+                <!-- Decoupled GPU-cached shadow-only sibling (inset 2.5px so cached edges never peek behind smooth curved glass rim) -->
+                <Border x:Name="PlayerPillShadowBorder" CornerRadius="25.5" Margin="2.5" SnapsToDevicePixels="False" Background="{DynamicResource ThemeSurfaceBrush}" CacheMode="BitmapCache" IsHitTestVisible="False">
                     <Border.Effect>
                         <DropShadowEffect x:Name="PlayerPillShadowEffect" BlurRadius="26" ShadowDepth="6" Direction="270" Opacity="0.10" Color="#000000"/>
                     </Border.Effect>
                 </Border>
                 <Border x:Name="TopPlayerBarBorder" CornerRadius="28"
+                        SnapsToDevicePixels="False"
                         SizeChanged="FloatingGlass_SizeChanged"
                         RenderOptions.ClearTypeHint="Enabled"
                         Background="Transparent" BorderBrush="#38FFFFFF" BorderThickness="1">
@@ -2638,7 +2649,8 @@
                         <Grid.Clip>
                             <RectangleGeometry x:Name="PlayerPillGlassClip" Rect="0,0,720,54" RadiusX="27" RadiusY="27"/>
                         </Grid.Clip>
-                        <!-- Album Cover Ambient Color Base (100% synced with sidebar & current cover palette, 350ms Crossfade) -->
+                        <!-- Keep sharp list text below the blurred viewport sample. -->
+                        <Border x:Name="PillBaseLayer" Background="{Binding Background, ElementName=ShellBaseLayer}"/>
                         <Border x:Name="PlayerPillAmbientPrev" Opacity="0">
                             <Border.Background>
                                 <ImageBrush x:Name="PlayerPillAmbientPrevBrush" Stretch="Fill" ViewboxUnits="RelativeToBoundingBox" Viewbox="0.25,0.88,0.5,0.1"/>
@@ -2649,26 +2661,27 @@
                                 <ImageBrush x:Name="PlayerPillAmbientCurrBrush" Stretch="Fill" ViewboxUnits="RelativeToBoundingBox" Viewbox="0.25,0.88,0.5,0.1"/>
                             </Border.Background>
                         </Border>
-                        <!-- Real-Time Blurred Scrolling Content Layer (Active ONLY in High mode: LowQuality + Aliased + LiquidGlassRefractionEffect) -->
+                        <!-- Real-Time Blurred Scrolling Content Layer (Active ONLY in High mode: Linear smooth anti-aliased + LiquidGlassRefractionEffect) -->
                         <Border x:Name="PlayerPillLiveRefractHost" IsHitTestVisible="False" Background="Transparent" ClipToBounds="True">
                             <Rectangle x:Name="PlayerPillLiveBackdrop" Margin="-20" Visibility="Collapsed" IsHitTestVisible="False"
-                                       RenderOptions.BitmapScalingMode="LowQuality" RenderOptions.EdgeMode="Aliased">
+                                       RenderOptions.BitmapScalingMode="Linear">
                                 <Rectangle.Fill>
                                     <VisualBrush x:Name="PlayerPillLiveBrush"
-                                                 RenderOptions.BitmapScalingMode="LowQuality"
+                                                 RenderOptions.BitmapScalingMode="Linear"
                                                  Stretch="Fill" AlignmentX="Left" AlignmentY="Top"
                                                  ViewboxUnits="Absolute" Viewbox="324,644,752,104"/>
                                 </Rectangle.Fill>
                             </Rectangle>
                         </Border>
                         <Border x:Name="PlayerPillGlassTint" Background="#73FFFFFF"/>
-                        <!-- Dual-Border Inner Specular Rim (Light Mode: #F0FFFFFF -> #40FFFFFF -> #B8FFFFFF) -->
-                        <Border x:Name="PlayerPillInnerSpecular" CornerRadius="27" BorderThickness="1"
-                                Background="Transparent" IsHitTestVisible="False" Visibility="Collapsed"/>
                         <!-- Crisp Top 1px Highlight Line (Dark Mode) -->
                         <Border x:Name="PlayerPillTopHighlight" Height="18" VerticalAlignment="Top" Margin="0"
                                 IsHitTestVisible="False" Background="Transparent"/>
                     </Grid>
+                    <!-- Dual-Border Inner Specular Rim placed OUTSIDE ClipHost so curved 0.85px stroke never gets half-clipped into jaggies -->
+                    <Border x:Name="PlayerPillInnerSpecular" CornerRadius="27" BorderThickness="0.85"
+                            SnapsToDevicePixels="False"
+                            Background="Transparent" IsHitTestVisible="False" Visibility="Collapsed"/>
 
                     <Grid Margin="14,0,14,0">
                         <Grid.ColumnDefinitions>
@@ -3374,24 +3387,30 @@
                     <Grid.RenderTransform>
                         <TranslateTransform x:Name="ImmersiveLyricsTranslate" X="0"/>
                     </Grid.RenderTransform>
-                    <ScrollViewer x:Name="LyricsScrollViewer"
+                    <ScrollViewer x:Name="LyricsScrollViewer" MaxHeight="860" VerticalAlignment="Center"
+                                  SizeChanged="LyricsViewport_SizeChanged"
                                   VerticalScrollBarVisibility="Hidden"
                                   HorizontalScrollBarVisibility="Disabled"
                                   PreviewMouseWheel="LyricsScrollViewer_PreviewMouseWheel">
+                        <ScrollViewer.OpacityMask>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#00000000" Offset="0"/>
+                                <GradientStop Color="#FF000000" Offset="0.14"/>
+                                <GradientStop Color="#FF000000" Offset="0.82"/>
+                                <GradientStop Color="#00000000" Offset="1"/>
+                            </LinearGradientBrush>
+                        </ScrollViewer.OpacityMask>
                         <StackPanel x:Name="LyricsContentPanel">
-                            <StackPanel.RenderTransform>
-                                <TranslateTransform x:Name="LyricsScrollTranslate" Y="0"/>
-                            </StackPanel.RenderTransform>
-                            <Border Height="220"/>
-                            <ItemsControl x:Name="LyricsItemsControl" TextOptions.TextFormattingMode="Display">
+                            <Border x:Name="LyricTopSpace" Height="260"/>
+                            <ItemsControl x:Name="LyricsItemsControl" TextOptions.TextFormattingMode="Ideal">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border x:Name="LyricItemBorder" Margin="0,9" Padding="12,6" CornerRadius="10" Cursor="Hand"
+                                        <Border x:Name="LyricItemBorder" Margin="0,14" Padding="14,8" CornerRadius="10" Cursor="Hand"
                                                 RenderTransformOrigin="0,0.5"
                                                 MouseLeftButtonUp="LyricLine_Click" Tag="{Binding}">
                                             <Border.RenderTransform>
                                                 <TransformGroup>
-                                                    <ScaleTransform ScaleX="0.86" ScaleY="0.86"/>
+                                                    <ScaleTransform ScaleX="0.90" ScaleY="0.90"/>
                                                     <TranslateTransform Y="0"/>
                                                 </TransformGroup>
                                             </Border.RenderTransform>
@@ -3406,9 +3425,10 @@
                                                 </Style>
                                             </Border.Style>
                                             <!-- Inner StackPanel holds cached BlurEffect; outer Border scales & translates the pre-baked GPU texture at 0 shader cost! -->
-                                            <StackPanel x:Name="LyricRowStack" Opacity="{Binding LineOpacity}" SnapsToDevicePixels="True">
+                                            <StackPanel x:Name="LyricRowStack" SnapsToDevicePixels="True">
                                                 <StackPanel.Style>
                                                     <Style TargetType="StackPanel">
+                                                        <Setter Property="Opacity" Value="{Binding LineOpacity}"/>
                                                         <Setter Property="Effect">
                                                             <Setter.Value>
                                                                 <BlurEffect Radius="{Binding BlurRadius}" RenderingBias="Performance"/>
@@ -3420,6 +3440,19 @@
                                                             </Setter.Value>
                                                         </Setter>
                                                         <Style.Triggers>
+                                                            <MultiTrigger>
+                                                                <MultiTrigger.Conditions>
+                                                                    <Condition Property="local:LyricViewport.Near" Value="True"/>
+                                                                    <Condition Property="local:LyricViewport.Browsing" Value="True"/>
+                                                                </MultiTrigger.Conditions>
+                                                                <Setter Property="Effect" Value="{x:Null}"/>
+                                                                <Setter Property="CacheMode" Value="{x:Null}"/>
+                                                                <Setter Property="Opacity" Value="0.94"/>
+                                                            </MultiTrigger>
+                                                            <Trigger Property="local:LyricViewport.Near" Value="False">
+                                                                <Setter Property="Effect" Value="{x:Null}"/>
+                                                                <Setter Property="CacheMode" Value="{x:Null}"/>
+                                                            </Trigger>
                                                             <DataTrigger Binding="{Binding BlurRadius}" Value="0">
                                                                 <Setter Property="Effect" Value="{x:Null}"/>
                                                                 <Setter Property="CacheMode" Value="{x:Null}"/>
@@ -3432,20 +3465,20 @@
                                                         </Style.Triggers>
                                                     </Style>
                                                 </StackPanel.Style>
-                                                <TextBlock x:Name="LyricMainText" Text="{Binding Text}" TextWrapping="Wrap" LineHeight="34"
-                                                           FontSize="24.5" FontWeight="Bold" Foreground="#FFFFFFFF"/>
-                                                <TextBlock Text="{Binding Romaji}" TextWrapping="Wrap" Margin="0,2,0,0"
-                                                           FontSize="13.5" FontWeight="Normal" Foreground="#A6FFFFFF"
+                                                <TextBlock x:Name="LyricMainText" Text="{Binding Text}" TextWrapping="Wrap" LineHeight="39"
+                                                           FontSize="29.5" FontWeight="Bold" Foreground="#FFFFFFFF"/>
+                                                <TextBlock Text="{Binding Romaji}" TextWrapping="Wrap" Margin="0,3,0,0"
+                                                           FontSize="14" FontWeight="Normal" Foreground="#A6FFFFFF"
                                                            Visibility="{Binding DisplayRomaji, Converter={StaticResource BoolToVis}}"/>
-                                                <TextBlock Text="{Binding Translation}" TextWrapping="Wrap" Margin="0,3,0,0"
-                                                           FontSize="15" FontWeight="Normal" Foreground="#CCFFFFFF"
+                                                <TextBlock Text="{Binding Translation}" TextWrapping="Wrap" Margin="0,5,0,0" LineHeight="23"
+                                                           FontSize="16" FontWeight="Normal" Foreground="#CCFFFFFF"
                                                            Visibility="{Binding DisplayTranslation, Converter={StaticResource BoolToVis}}"/>
                                             </StackPanel>
                                         </Border>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                            <Border Height="260"/>
+                            <Border x:Name="LyricBottomSpace" Height="360"/>
                         </StackPanel>
                     </ScrollViewer>
 
@@ -3714,7 +3747,7 @@
                                     </Border>
                                     <TextBlock Text="PureTune 更新说明" FontSize="19" FontWeight="Bold" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center"/>
                                 </StackPanel>
-                                <TextBlock Text="同步上游 v1.2.0 – v1.2.2 · 逐词歌词、本地音乐、侧边栏玻璃动效与自动更新" FontSize="11.5"
+                                <TextBlock Text="同步上游 v1.2.3 – v1.2.4 · 流体弹簧歌词、双平台登录稳健性与性能精修" FontSize="11.5"
                                            Foreground="{DynamicResource ThemeTextSecondary}" Margin="0,4,0,0"/>
                             </StackPanel>
                             <Button x:Name="WhatsNewCloseBtn" Content="✕" HorizontalAlignment="Right" VerticalAlignment="Top" Width="32" Height="32" FontSize="13"
@@ -3728,20 +3761,14 @@
                             <Border Background="{DynamicResource ThemeSettingsCardBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}"
                                     BorderThickness="1" CornerRadius="16" Padding="16,14">
                                 <StackPanel>
-                                    <TextBlock Text="· 侧边栏玻璃效果修复" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="玻璃效果设为「强」时，展开或收起侧边栏，背景内容会持续透出，不再等动画结束才恢复。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
+                                    <TextBlock Text="· 流体弹簧歌词与流畅交互精修" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="重做沉浸歌词页弹簧物理滚动与居中锚点，逐词高亮更自然；修复歌单滚动行抖动，新增「高透水晶玻璃」开关并优化标准玻璃可读性。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
 
-                                    <TextBlock Text="· 侧边栏动画优化" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="减少展开和收起时重复的布局计算，让侧边栏与底部播放栏同步移动。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
+                                    <TextBlock Text="· 双平台登录长效稳健与音频播放修复" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="网易云支持 SVIP 识别、弱网保活重试、风控备用「Cookie 登录」及 TUN/IPv6/代理音频直链修复；QQ 音乐支持登录态自动续期与官方雷达心动模式，严格双平台隔离。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
 
-                                    <TextBlock Text="· 播放栏背景对齐" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="修复侧边栏开合时，底部播放栏的毛玻璃背景与实际位置短暂错位的问题。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
-
-                                    <TextBlock Text="· 逐词歌词、本地开放格式音乐与全档位音质" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="支持逐词高亮歌词、译文/音译双开关、沉浸全屏与桌面歌词置顶开关；新增本地开放格式音乐（支持 MP3/FLAC 标签与内嵌封面）、侧边栏「我喜欢的音乐」及代理关闭自动直连重试。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,10"/>
-
-                                    <TextBlock Text="· 更新下载加速与进度条" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock Text="应用内更新接入多节点国内加速源自动切换与完整性校验，并新增下载进度条弹窗，实时显示进度、网速、当前源及取消下载按钮。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,12"/>
+                                    <TextBlock Text="· 歌单精准同步、全局播放模式与更新加速" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                    <TextBlock Text="修复歌单缓存全量比对、QQ 喜欢歌单按账号隔离与网易云云盘曲目真实信息显示；全局播放模式与心动模式独立记忆，优化国内镜像更新下载与后台性能。" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap" Margin="10,2,0,12"/>
 
                                     <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,0,0,10"/>
 
@@ -3789,7 +3816,7 @@
                                            Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center"/>
                                 <Border Background="{DynamicResource ThemeAccentSoftBrush}" CornerRadius="8"
                                         Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock x:Name="UpdateOverlayVersionText" Text="v1.2.2" FontSize="11.5" FontWeight="SemiBold"
+                                    <TextBlock x:Name="UpdateOverlayVersionText" Text="{Binding Source={x:Static services:AppSettings.CurrentAppVersion}, StringFormat='v{0}'}" FontSize="11.5" FontWeight="SemiBold"
                                                Foreground="{DynamicResource ThemeAccentBrush}"/>
                                 </Border>
                             </StackPanel>
@@ -4090,6 +4117,16 @@
                                             <TextBlock x:Name="GlassOpacityValueText" Text="100%" FontSize="11" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource ThemeTextPrimary}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock Text="高透水晶玻璃" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock Text="开启后呈现更清透的微亮水晶折射感；关闭则保持稳重雾面、文字更清晰" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ChkCrystalGlassMode" HorizontalAlignment="Right" IsChecked="False"
+                                                  Style="{StaticResource MinimalToggleSwitchStyle}"
+                                                  Checked="CrystalGlassMode_Changed" Unchecked="CrystalGlassMode_Changed"/>
                                     </Grid>
 
                                     <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,0,0,10"/>
@@ -4411,8 +4448,8 @@
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                            <TextBlock x:Name="CheckUpdateTitleText" Text="检查软件更新（当前 v1.2.2）" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                            <TextBlock x:Name="CheckUpdateStatusText" Text="从 GitHub 仓库（i-han9/PureTune）检查并下载最新版本" FontSize="11"
+                                            <TextBlock x:Name="CheckUpdateTitleText" Text="{Binding Source={x:Static services:AppSettings.CurrentAppVersion}, StringFormat='检查软件更新（当前 v{0}）'}" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}"/>
+                                            <TextBlock x:Name="CheckUpdateStatusText" Text="从 GitHub 仓库（suma-bot/PureTune）检查并下载最新版本" FontSize="11"
                                                        Foreground="{DynamicResource ThemeTextSecondary}" TextTrimming="CharacterEllipsis"/>
                                         </StackPanel>
                                         <Button x:Name="CheckUpdateBtn" Grid.Column="1" Content="检查更新" VerticalAlignment="Center"
@@ -4852,7 +4889,18 @@
                         </StackPanel>
                     </Border>
 
-                    <Border Grid.Row="2" Width="210" Height="210" Background="White" CornerRadius="14" Padding="12"
+                    <!-- 网易云音乐登录方式切换：扫码登录 / Cookie 登录 -->
+                    <Border x:Name="NeteaseLoginModeBar" Grid.Row="1" Visibility="Collapsed" Margin="0,2,0,10"
+                            Background="#1AFFFFFF" CornerRadius="10" Padding="3" HorizontalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="LoginModeNeteaseQrBtn" Content="扫码登录" Width="116" Height="28" FontSize="12.5" FontWeight="SemiBold"
+                                    Foreground="White" Background="#FFFA2D48" Style="{StaticResource IconButtonStyle}" Click="LoginModeNeteaseQr_Click"/>
+                            <Button x:Name="LoginModeNeteaseCookieBtn" Content="Cookie 登录" Width="116" Height="28" FontSize="12.5" FontWeight="SemiBold"
+                                    Foreground="#B8FFFFFF" Background="Transparent" Margin="4,0,0,0" Style="{StaticResource IconButtonStyle}" Click="LoginModeNeteaseCookie_Click"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border x:Name="LoginQrContainer" Grid.Row="2" Width="210" Height="210" Background="White" CornerRadius="14" Padding="12"
                             HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Grid>
                             <Image x:Name="LoginQrImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
@@ -4863,8 +4911,23 @@
                         </Grid>
                     </Border>
 
+                    <!-- 网易云 Cookie 备用登录视图 -->
+                    <StackPanel x:Name="LoginCookiePanel" Grid.Row="2" Visibility="Collapsed" VerticalAlignment="Center" Margin="2,4">
+                        <TextBlock Text="1. 在浏览器登录 music.163.com，按 F12 打开开发者工具&#x0a;2. 在「应用 → Cookie」中复制 MUSIC_U（或整段 Cookie）"
+                                   Foreground="#A0A0B0" FontSize="11.5" LineHeight="18" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                        <Border Background="#18FFFFFF" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="10" Padding="2">
+                            <TextBox x:Name="NeteaseCookieInputBox" Height="116" AcceptsReturn="True" TextWrapping="Wrap"
+                                     VerticalScrollBarVisibility="Auto" Background="Transparent" BorderThickness="0"
+                                     Foreground="#F5F5F7" CaretBrush="#FFFA2D48" FontSize="11.5" Padding="8,6"
+                                     FontFamily="Consolas, Microsoft YaHei UI"/>
+                        </Border>
+                        <Button x:Name="NeteaseCookieSubmitBtn" Content="验证并登录" Height="34" Margin="0,12,0,0"
+                                Style="{StaticResource AccentButtonStyle}" FontSize="13" FontWeight="SemiBold"
+                                Click="NeteaseCookieSubmit_Click"/>
+                    </StackPanel>
+
                     <TextBlock x:Name="LoginStatusText" Grid.Row="3" Text="正在获取二维码..."
-                               Foreground="#B0B0BE" FontSize="13" TextAlignment="Center" Margin="0,10,0,8"/>
+                               Foreground="#B0B0BE" FontSize="13" TextAlignment="Center" Margin="0,10,0,8" TextWrapping="Wrap"/>
 
                     <TextBlock x:Name="LoginHintText" Grid.Row="4" Text=""
                                Foreground="#6E6E7E" FontSize="12" TextAlignment="Center" TextWrapping="Wrap"/>
@@ -4935,9 +4998,13 @@
                              VirtualizingPanel.VirtualizationMode="Recycling"
                              VirtualizingPanel.ScrollUnit="Pixel"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                             ItemContainerStyle="{StaticResource TrackListItemStyle}"
                              MouseLeftButtonUp="QueueListBox_Click"
                              MouseDoubleClick="QueueListBox_DoubleClick">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem" BasedOn="{StaticResource TrackListItemStyle}">
+                                <Setter Property="Height" Value="54"/>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Grid Margin="2,3">
@@ -4962,7 +5029,7 @@
                                                         <Setter Property="Foreground" Value="{DynamicResource ThemeTextPrimary}"/>
                                                         <Style.Triggers>
                                                             <DataTrigger Binding="{Binding IsPlaying}" Value="True">
-                                                                <Setter Property="Foreground" Value="#FF375F"/>
+                                                                <Setter Property="Foreground" Value="{DynamicResource ThemeAccentBrush}"/>
                                                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                                             </DataTrigger>
                                                         </Style.Triggers>

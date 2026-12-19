@@ -2,10 +2,10 @@ using CloudLitePlayer.Models;
 
 namespace CloudLitePlayer.Services;
 
-/// <summary>播放产物的身份；跨源兜底同时依赖网易云偏好与会话。</summary>
+/// <summary>按歌曲所属平台校验播放缓存与会话。</summary>
 internal readonly record struct PlaybackCacheKey(
     MusicSource Source, long Id, AudioQuality Quality, int SourceRevision,
-    long NeteaseSessionRevision = -1, int NeteaseFallbackRevision = -1)
+    long NeteaseSessionRevision = -1)
 {
     public TrackKey? LibraryTrack { get; init; }
     public bool IsTrack(TrackItem track) => LibraryTrack is { } key
@@ -18,8 +18,12 @@ internal sealed class PlaybackRevisions
     private int _netease;
     private int _qq;
 
-    public int Get(MusicSource source) => source == MusicSource.QQ
-        ? Volatile.Read(ref _qq) : Volatile.Read(ref _netease);
+    public int Get(MusicSource source) => source switch
+    {
+        MusicSource.QQ => Volatile.Read(ref _qq),
+        MusicSource.Netease => Volatile.Read(ref _netease),
+        _ => 0
+    };
 
     public void Advance(MusicSource source)
     {
@@ -29,8 +33,7 @@ internal sealed class PlaybackRevisions
 
     public bool IsCurrent(PlaybackCacheKey key, long neteaseSessionRevision) =>
         key.SourceRevision == Get(key.Source) &&
-        (key.NeteaseSessionRevision < 0 || key.NeteaseSessionRevision == neteaseSessionRevision) &&
-        (key.NeteaseFallbackRevision < 0 || key.NeteaseFallbackRevision == Get(MusicSource.Netease));
+        (key.NeteaseSessionRevision < 0 || key.NeteaseSessionRevision == neteaseSessionRevision);
 }
 
 internal sealed record PlaybackResolution(PlaybackCacheKey Key, string? Url,

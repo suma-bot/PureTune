@@ -88,10 +88,10 @@ internal static class Program
         revisions.Advance(MusicSource.QQ);
         Check(revisions.IsCurrent(ne, 1) && !revisions.IsCurrent(qq, 1), "QQ preference change preserves active Netease prefetch");
         var qqDirect = qq with { SourceRevision = revisions.Get(MusicSource.QQ) };
-        var fallback = qqDirect with { NeteaseSessionRevision = 1, NeteaseFallbackRevision = 0 };
-        Check(!revisions.IsCurrent(fallback, 2) && revisions.IsCurrent(qqDirect, 2), "session rotation invalidates fallback while keeping direct QQ cache");
+        var sessionBound = qqDirect with { NeteaseSessionRevision = 1 };
+        Check(!revisions.IsCurrent(sessionBound, 2) && revisions.IsCurrent(qqDirect, 2), "session rotation invalidates session-bound key while keeping direct QQ cache");
         revisions.Advance(MusicSource.Netease);
-        Check(!revisions.IsCurrent(fallback, 1) && revisions.IsCurrent(qqDirect, 1), "Netease preference only invalidates QQ prefetch that actually uses fallback");
+        Check(revisions.IsCurrent(qqDirect, 1), "Netease preference keeps direct QQ prefetch current");
         Check(PlaybackPreparation.IsQqCdnUrl("https://ws.stream.qqmusic.qq.com/song") &&
             !PlaybackPreparation.IsQqCdnUrl("https://qq.com.attacker.example/song") &&
             !PlaybackPreparation.IsQqCdnUrl("https://music.126.net/song?host=qq.com") &&

@@ -86,55 +86,68 @@ public sealed class SmtcService : IDisposable
         try
         {
             _smtc.IsEnabled = true;
-            _smtc.PlaybackStatus = isPlaying ? MediaPlaybackStatus.Playing : MediaPlaybackStatus.Paused;
+            var state = isPlaying ? MediaPlaybackStatus.Playing : MediaPlaybackStatus.Paused;
+            bool changed = _smtc.PlaybackStatus != state;
+            _smtc.PlaybackStatus = state;
+            if (changed && _metadata.Title.Length > 0) Publish();
         }
         catch { }
     }
+
+    private (string Title, string Artist, string Album) _metadata = ("", "", "");
+    private int _revision;
 
     public void UpdateMetadata(string title, string artist, string album)
     {
         if (_smtc == null || _disposed) return;
-        try
-        {
-            _smtc.IsEnabled = true;
-            var updater = _smtc.DisplayUpdater;
-            updater.Type = MediaPlaybackType.Music;
-            updater.MusicProperties.Title = title ?? string.Empty;
-            updater.MusicProperties.Artist = artist ?? string.Empty;
-            updater.MusicProperties.AlbumTitle = album ?? string.Empty;
-            updater.Update();
-        }
-        catch { }
+        ++_revision;
+        _metadata = (string.IsNullOrWhiteSpace(title) ? "PureTune" : title, artist ?? "", album ?? "");
+        var old = _thumbStream;
+        _thumbStream = null;
+        Publish();
+        old?.Dispose();
     }
 
-    /// <summary>
-    /// 直接用内存 JPEG 流喂给 Win11/Win10 SMTC（比 CreateFromUri 100% 稳定，彻底解决 Win11 Win+A 媒体卡片无封面问题）。
-    /// </summary>
-    public async Task UpdateThumbnailAsync(byte[]? imageBytes)
+    // 每次提交同一首歌的完整快照，避免封面异步到达时覆盖文字。
+    private void Publish()
     {
         if (_smtc == null || _disposed) return;
         try
         {
             var updater = _smtc.DisplayUpdater;
+            updater.Type = MediaPlaybackType.Music;
+            var music = updater.MusicProperties;
+            music.Title = _metadata.Title;
+            music.Artist = _metadata.Artist;
+            music.AlbumTitle = _metadata.Album;
+            updater.Thumbnail = _thumbStream == null ? null : RandomAccessStreamReference.CreateFromStream(_thumbStream);
+            updater.Update();
+        }
+        catch (Exception ex) { DiagnosticLogger.Error("SMTC", $"Media update failed: {ex.HResult:X8}"); }
+    }
+
+    public async Task UpdateThumbnailAsync(byte[]? imageBytes)
+    {
+        if (_smtc == null || _disposed) return;
+        int revision = ++_revision;
+        InMemoryRandomAccessStream? next = null;
+        try
+        {
             if (imageBytes is { Length: > 0 })
             {
-                var mem = new InMemoryRandomAccessStream();
-                await mem.WriteAsync(imageBytes.AsBuffer()).AsTask().ConfigureAwait(false);
-                mem.Seek(0);
-
-                var old = _thumbStream;
-                _thumbStream = mem;
-                updater.Thumbnail = RandomAccessStreamReference.CreateFromStream(mem);
-                updater.Update();
-                try { old?.Dispose(); } catch { }
+                next = new InMemoryRandomAccessStream();
+                await next.WriteAsync(imageBytes.AsBuffer()).AsTask();
+                next.Seek(0);
             }
-            else
-            {
-                updater.Thumbnail = null;
-                updater.Update();
-            }
+            if (_disposed || revision != _revision) return;
+            var old = _thumbStream;
+            _thumbStream = next;
+            next = null;
+            Publish();
+            old?.Dispose();
         }
-        catch { }
+        catch (Exception ex) { DiagnosticLogger.Error("SMTC", $"Artwork failed: {ex.HResult:X8}"); }
+        finally { next?.Dispose(); }
     }
 
     public void UpdateTimeline(TimeSpan position, TimeSpan duration)

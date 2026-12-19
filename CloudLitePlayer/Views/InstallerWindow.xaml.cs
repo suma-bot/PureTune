@@ -210,31 +210,56 @@ public partial class InstallerWindow : Window
     [DllImport("shell32.dll")]
     private static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
-    private static void CreateShortcut(string shortcutPath, string targetPath, string workingDir, string description)
+    // 控制中心从开始菜单解析未打包应用的名称和图标。便携版换目录后同步旧入口。
+    internal static void EnsurePlayerShortcut()
     {
+        var exe = Environment.ProcessPath;
+        if (!string.Equals(Path.GetFileName(exe), "PureTune.exe", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrEmpty(exe) || !AppContext.BaseDirectory.Equals(
+                Path.GetDirectoryName(exe) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return;
+        var programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+        if (string.IsNullOrWhiteSpace(programs)) return;
+        var link = Path.Combine(programs, "PureTune.lnk");
+        CreateShortcut(link, exe, Path.GetDirectoryName(exe)!, "PureTune 轻量原生桌面音乐播放器", syncPlayer: true);
+    }
+
+    private static void CreateShortcut(string shortcutPath, string targetPath, string workingDir, string description, bool syncPlayer = false)
+    {
+        object? shell = null;
+        object? link = null;
         try
         {
-            if (File.Exists(shortcutPath))
+            bool exists = File.Exists(shortcutPath);
+            var shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) return;
+            shell = Activator.CreateInstance(shellType);
+            if (shell == null) return;
+            if (exists && !syncPlayer)
             {
                 try { File.SetAttributes(shortcutPath, FileAttributes.Normal); } catch { }
                 try { File.Delete(shortcutPath); } catch { }
             }
-
-            var shellType = Type.GetTypeFromProgID("WScript.Shell");
-            if (shellType == null) return;
-            dynamic? shell = Activator.CreateInstance(shellType);
-            if (shell == null) return;
-
-            dynamic shortcut = shell.CreateShortcut(shortcutPath);
+            link = ((dynamic)shell).CreateShortcut(shortcutPath);
+            dynamic shortcut = link;
+            if (syncPlayer && exists)
+            {
+                string current = shortcut.TargetPath;
+                if (string.Equals(current, targetPath, StringComparison.OrdinalIgnoreCase)) return;
+                // 同名但指向其他程序的用户快捷方式保持原样。
+                if (!string.Equals(Path.GetFileName(current), "PureTune.exe", StringComparison.OrdinalIgnoreCase)) return;
+            }
             shortcut.TargetPath = targetPath;
             shortcut.WorkingDirectory = workingDir;
-            shortcut.Description = description;
+            if (!syncPlayer || !exists) shortcut.Description = description;
             shortcut.IconLocation = $"{targetPath},0";
             shortcut.Save();
-            Marshal.FinalReleaseComObject(shortcut);
-            Marshal.FinalReleaseComObject(shell);
         }
         catch { }
+        finally
+        {
+            if (link != null && Marshal.IsComObject(link)) Marshal.FinalReleaseComObject(link);
+            if (shell != null && Marshal.IsComObject(shell)) Marshal.FinalReleaseComObject(shell);
+        }
     }
 
     private void Header_MouseDown(object sender, MouseButtonEventArgs e)

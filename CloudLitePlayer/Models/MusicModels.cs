@@ -130,6 +130,8 @@ public enum PlayMode
 
 public class ArtistRef
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public MusicSource Source { get; set; }
     public long Id { get; set; }
     public string Name { get; set; } = string.Empty;
     /// <summary>QQ 音乐侧用来定位歌手的 mid（网易云为空字符串）。</summary>
@@ -144,6 +146,8 @@ public class TrackItem : INotifyPropertyChanged
     public long CloudOwnerId { get; set; }
     /// <summary>网易云「音乐云盘」上传文件的 songId；普通曲目为 0。云盘播放时优先使用此 ID。</summary>
     public long CloudSongId { get; set; }
+    public bool IsSyntheticQqId { get; set; }
+    public bool HasCloudCatalogMatch { get; set; }
     /// <summary>曲目来源；Id 与 ExternalId 都只在各自来源内唯一。</summary>
     public MusicSource Source { get; set; } = MusicSource.Netease;
     /// <summary>源站自己的标识（QQ 音乐是 songmid），网易云曲目留空。</summary>
@@ -165,12 +169,17 @@ public class TrackItem : INotifyPropertyChanged
         get
         {
             if (_artistList is { Count: > 0 })
+            {
+                foreach (var artist in _artistList)
+                    if (artist != null) artist.Source = Source;
                 return _artistList;
+            }
             // Fallback for older cached tracks without ArtistList
             var parts = Artists.Split([" / ", "/"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             _artistList = parts.Select((name, i) => new ArtistRef
             {
                 Id = i == 0 ? PrimaryArtistId : 0,
+                Source = Source,
                 ExternalId = i == 0 ? ExternalArtistId : string.Empty,
                 Name = name,
                 HasTrailingSeparator = i < parts.Length - 1
@@ -206,7 +215,18 @@ public class TrackItem : INotifyPropertyChanged
                 : $"{CoverUrl}{(CoverUrl.Contains('?') ? "&" : "?")}param=80y80");
     public long DurationMs { get; set; }
     public int Fee { get; set; }
-    public int Index { get; set; }
+    private int _index;
+    public int Index
+    {
+        get => _index;
+        set
+        {
+            if (_index == value) return;
+            _index = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IndexText));
+        }
+    }
     public string IndexText => Index > 0 ? Index.ToString("D2") : string.Empty;
 
     public string DurationText
@@ -343,6 +363,7 @@ public class PlaylistItem : INotifyPropertyChanged
     public string CreatorName { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public bool IsMine { get; set; }
+    public bool? IsLikedPlaylist { get; set; }
 
     private bool _isSelected;
     public bool IsSelected
@@ -369,7 +390,10 @@ public class UserProfile
     public string Nickname { get; set; } = string.Empty;
     public string AvatarUrl { get; set; } = string.Empty;
     public int VipType { get; set; }
+    public bool IsSvip { get; set; }
+    public bool VipInfoLoaded { get; set; }
     public bool IsLoggedIn => UserId > 0;
+    public string VipDisplayLabel => IsSvip ? "黑胶 SVIP" : (VipType > 0 ? "黑胶 VIP" : string.Empty);
 }
 
 public sealed class LyricWord

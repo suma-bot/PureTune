@@ -147,7 +147,7 @@ internal static class ServiceChecks
         {
             service.PreloadNextUrl(b, "b", true);
             Need(opening.Wait(TimeSpan.FromSeconds(5)), "preload blocked in native open");
-            if (mode) Need(service.CyclePlayMode() == PlayMode.SingleLoop, "switch single loop");
+            if (mode) { service.Mode = service.NextPlayMode(allowHeartbeat: false); Need(service.Mode == PlayMode.SingleLoop, "switch single loop"); }
             else service.SetQueueAndSelect(new[] { a, c }, a);
             release.Set();
             Until(() => Bass.Freed.ContainsKey(created), "stale preload freed");

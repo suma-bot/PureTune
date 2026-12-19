@@ -12,6 +12,9 @@ public partial class MainWindow
     private CancellationTokenSource? _startingTrackCts;
     private int _qualityRevision;
 
+    private static bool FixedQuality(TrackItem? track) =>
+        track is { Source: MusicSource.Local } or { CloudSongId: > 0 } or { CloudOwnerId: > 0 };
+
     private void SettingsQuality_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || button.Tag is not string tag ||
@@ -34,12 +37,14 @@ public partial class MainWindow
             SettingsQualityStatusText.Text = "两个音源分别保存偏好，重新打开后继续使用。";
             return;
         }
-        string source = track.Source == MusicSource.QQ ? "QQ 音乐" : "网易云音乐";
-        if (track.CloudOwnerId > 0)
+        if (FixedQuality(track))
         {
-            SettingsQualityStatusText.Text = $"{source} · 当前播放：云盘原文件（音质偏好仅作用于曲库歌曲）";
+            SettingsQualityStatusText.Text = track.Source == MusicSource.Local
+                ? "本地音乐按文件音质播放，在线音质设置仅用于在线歌曲。"
+                : "云盘歌曲不支持切换音质，在线音质设置仅用于在线歌曲。";
             return;
         }
+        string source = track.Source == MusicSource.QQ ? "QQ 音乐" : "网易云音乐";
         string actual = _actualQualityTrackId == track.Id && _actualQualitySource == track.Source && _actualTrackQuality is { } quality
             ? quality.ToDisplayName(track.Source) : "待音源确认";
         SettingsQualityStatusText.Text = $"{source} · 目标：{GetPreferredQuality(track.Source).ToDisplayName(track.Source)} · 实际：{actual}";
@@ -49,6 +54,11 @@ public partial class MainWindow
     {
         if (sender is not FrameworkElement { Tag: string tag } ||
             !Enum.TryParse<AudioQuality>(tag, out var quality) || !Enum.IsDefined(quality)) return;
+        if (ReferenceEquals(QualityPopup.PlacementTarget, BigQualityBadge) && FixedQuality(_player.CurrentTrack))
+        {
+            QualityPopup.IsOpen = false;
+            return;
+        }
         var source = _qualityPopupSource;
         if (source == MusicSource.QQ && quality == AudioQuality.Higher) quality = AudioQuality.ExHigh;
         bool changed = GetPreferredQuality(source) != quality;
@@ -61,7 +71,7 @@ public partial class MainWindow
         UpdateQualityPopupForSource(source);
         if (!changed) return;
 
-        bool affectsCurrentTrack = _player.CurrentTrack?.Source == source;
+        bool affectsCurrentTrack = _player.CurrentTrack?.Source == source && !FixedQuality(_player.CurrentTrack);
         if (affectsCurrentTrack)
         {
             ++_qualityRevision;
@@ -73,7 +83,7 @@ public partial class MainWindow
         if (_startingTrackCts != null && ReferenceEquals(_startingTrackCts, _playTrackCts)) return;
         if (_player.PeekNextTrack()?.Source == source)
             _ = _player.NetworkStreamingUnsupported ? PrefetchNextTrackAudioAsync() : PrefetchNextTrackUrlAsync();
-        if (_player.CurrentTrack is TrackItem track && track.Source == source)
+        if (affectsCurrentTrack)
             _ = ApplyQualityToCurrentTrackAsync(quality, source);
         else
             ShowToast($"已保存{(source == MusicSource.QQ ? "QQ 音乐" : "网易云音乐")}目标音质：{quality.ToDisplayName(source)}");
@@ -81,12 +91,7 @@ public partial class MainWindow
 
     private async Task ApplyQualityToCurrentTrackAsync(AudioQuality quality, MusicSource source)
     {
-        if (_player.CurrentTrack is not TrackItem track || track.Source != source) return;
-        if (track.CloudOwnerId > 0)
-        {
-            ShowToast($"已保存网易云曲库目标音质：{quality.ToDisplayName(source)}（云盘原文件保持原样播放）");
-            return;
-        }
+        if (_player.CurrentTrack is not TrackItem track || track.Source != source || FixedQuality(track)) return;
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(_playTrackCts?.Token ?? CancellationToken.None);
         _qualityChangeCts = cts;
         var ct = cts.Token;

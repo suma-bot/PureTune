@@ -31,11 +31,17 @@ public static class AppUpdateService
     public const string RepoName = "PureTune";
     private const string LatestReleaseApi = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
 
-    private static readonly HttpClient Http = CreateClient();
+    private static readonly HttpClient Http = CreateClient(useProxy: true);
+    private static readonly HttpClient DirectHttp = CreateClient(useProxy: false);
 
-    private static HttpClient CreateClient()
+    private static HttpClient CreateClient(bool useProxy)
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        var handler = new SocketsHttpHandler
+        {
+            UseProxy = useProxy,
+            ConnectTimeout = TimeSpan.FromSeconds(8)
+        };
+        var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("PureTune", AppSettings.CurrentAppVersion));
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         return client;
@@ -43,8 +49,19 @@ public static class AppUpdateService
 
     public static async Task<ReleaseUpdateInfo> CheckLatestReleaseAsync(CancellationToken ct = default)
     {
-        using var resp = await Http.GetAsync(LatestReleaseApi, ct);
-        resp.EnsureSuccessStatusCode();
+        HttpResponseMessage resp;
+        try
+        {
+            resp = await Http.GetAsync(LatestReleaseApi, ct);
+            resp.EnsureSuccessStatusCode();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            // 若系统代理不可用或异常断连，自动回退直连再试一次
+            resp = await DirectHttp.GetAsync(LatestReleaseApi, ct);
+            resp.EnsureSuccessStatusCode();
+        }
+        using var _ = resp;
 
         await using var stream = await resp.Content.ReadAsStreamAsync(ct);
         using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
@@ -123,12 +140,12 @@ public static class AppUpdateService
         if (!githubUrl.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase))
             return [("官方直连", githubUrl)];
 
-        // 优先走国内公益加速镜像（连接超时 8 秒自动切换下一节点），全部失败后回退 GitHub 官方直连
+        // 优先走实测可用的高速国内反代加速节点（连接超时 8 秒自动切换下一节点），全部失败后回退 GitHub 官方直连
         return
         [
-            ("国内加速镜像 1", $"https://gh-proxy.com/{githubUrl}"),
-            ("国内加速镜像 2", $"https://ghfast.top/{githubUrl}"),
-            ("国内加速镜像 3", $"https://ghproxy.net/{githubUrl}"),
+            ("国内加速镜像 1 (hk.gh-proxy.com)", $"https://hk.gh-proxy.com/{githubUrl}"),
+            ("国内加速镜像 2 (gh-proxy.org)", $"https://gh-proxy.org/{githubUrl}"),
+            ("国内加速镜像 3 (gh-proxy.com)", $"https://gh-proxy.com/{githubUrl}"),
             ("GitHub 官方直连", githubUrl)
         ];
     }
@@ -158,7 +175,14 @@ public static class AppUpdateService
                 try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
                 progress?.Report(new UpdateDownloadProgress(0, expectedSizeBytes > 0 ? expectedSizeBytes : -1, 0, $"正在连接 {label}..."));
 
-                using var dlClient = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+                // 优先直连国内加速镜像（避免失效系统代理阻断）；若当前是 GitHub 直连或直连失败则走系统代理
+                bool preferDirect = !string.Equals(candidateUrl, downloadUrl, StringComparison.OrdinalIgnoreCase);
+                using var dlHandler = new SocketsHttpHandler
+                {
+                    UseProxy = !preferDirect,
+                    ConnectTimeout = TimeSpan.FromSeconds(8)
+                };
+                using var dlClient = new HttpClient(dlHandler) { Timeout = Timeout.InfiniteTimeSpan };
                 dlClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("PureTune", AppSettings.CurrentAppVersion));
 
                 using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);

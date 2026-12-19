@@ -156,6 +156,8 @@ public partial class DesktopLyricsWindow : Window
     private double _targetScrollOffset;
     private double _currentScrollOffset;
     private bool _isSmoothScrolling;
+    private long _lastScrollTick;
+    private bool _playing;
     private DateTime _manualScrollUntil = DateTime.MinValue;
 
     public event Action? PrevRequested;
@@ -171,6 +173,7 @@ public partial class DesktopLyricsWindow : Window
     public DesktopLyricsWindow()
     {
         InitializeComponent();
+        _ = new LyricViewport(ImmersiveScrollViewer, ImmersiveLyricsItemsControl, 64);
         SourceInitialized += (_, _) =>
         {
             ApplyWin32ExStyles();
@@ -178,9 +181,9 @@ public partial class DesktopLyricsWindow : Window
         };
         IsVisibleChanged += (_, _) =>
         {
-            if (!IsVisible) StopSmoothScroll();
+            if (!IsVisible) ReleaseHiddenLyrics();
         };
-        Closed += (_, _) => StopSmoothScroll();
+        Closed += (_, _) => ReleaseHiddenLyrics();
     }
 
     public void ApplySavedConfig(
@@ -304,8 +307,24 @@ public partial class DesktopLyricsWindow : Window
             SetWindowPos(hwnd, _isTopmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
+    private void ReleaseHiddenLyrics()
+    {
+        StopSmoothScroll();
+        MainLyricTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+        MainLyricText.BeginAnimation(OpacityProperty, null);
+        HoverFrameBorder.BeginAnimation(OpacityProperty, null);
+        ControlBar.BeginAnimation(OpacityProperty, null);
+        ResizeCornerThumb.BeginAnimation(OpacityProperty, null);
+        ImmersiveLyricsItemsControl.ItemsSource = null;
+        _items.Clear();
+        _activeIndex = -1;
+        _manualScrollUntil = DateTime.MinValue;
+    }
+
     public void SetPlayState(bool isPlaying)
     {
+        _playing = isPlaying;
+        if (!isPlaying) StopSmoothScroll();
         var iconKey = isPlaying ? "IconPauseGeometry" : "IconPlayGeometry";
         if (Application.Current.Resources[iconKey] is Geometry geom)
         {
@@ -459,7 +478,7 @@ public partial class DesktopLyricsWindow : Window
             double desired = absoluteTop - (ImmersiveScrollViewer.ViewportHeight - container.ActualHeight) / 2.0;
             desired = Math.Clamp(desired, 0, Math.Max(0, ImmersiveScrollViewer.ScrollableHeight));
 
-            if (immediate || !IsVisible)
+            if (immediate || !IsVisible || !_playing)
             {
                 StopSmoothScroll();
                 _currentScrollOffset = desired;
@@ -472,6 +491,7 @@ public partial class DesktopLyricsWindow : Window
             _currentScrollOffset = ImmersiveScrollViewer.VerticalOffset;
             if (!_isSmoothScrolling)
             {
+                _lastScrollTick = System.Diagnostics.Stopwatch.GetTimestamp();
                 _isSmoothScrolling = true;
                 CompositionTarget.Rendering += OnSmoothScrollRendering;
             }
@@ -496,7 +516,11 @@ public partial class DesktopLyricsWindow : Window
             return;
         }
 
-        _currentScrollOffset += diff * 0.16;
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        double dt = System.Diagnostics.Stopwatch.GetElapsedTime(_lastScrollTick, now).TotalSeconds;
+        _lastScrollTick = now;
+        // Preserve the original 16% step at 60 Hz.
+        _currentScrollOffset += diff * (1 - Math.Pow(0.84, dt * 60));
         ImmersiveScrollViewer.ScrollToVerticalOffset(_currentScrollOffset);
     }
 

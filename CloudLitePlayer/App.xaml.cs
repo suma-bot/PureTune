@@ -50,6 +50,7 @@ public partial class App : Application
 
         DiagnosticLogger.Info("App", $"Startup | OS={Environment.OSVersion} | .NET={Environment.Version}");
 
+        if (!isInstallerMode) InstallerWindow.EnsurePlayerShortcut();
         var settings = AppSettingsService.Load();
         int monitorHz = AppSettingsService.GetMonitorRefreshRate();
         int fps = settings.TargetFps switch

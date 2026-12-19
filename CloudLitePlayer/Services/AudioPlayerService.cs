@@ -86,6 +86,8 @@ public class AudioPlayerService : IDisposable
 
     public TrackItem? CurrentTrack => (_currentIndex >= 0 && _currentIndex < _queue.Count) ? _queue[_currentIndex] : null;
     public IReadOnlyList<TrackItem> Queue => _queue;
+    // 0 = ordinary queue, -1 = QQ liked, positive = NetEase liked playlist ID.
+    public long LikedPlaylistId { get; private set; }
     public bool IsPlaying { get; private set; }
     public bool PlayWhenReady => _playWhenReady;
     public bool IsFadingOut { get; private set; }
@@ -220,8 +222,7 @@ public class AudioPlayerService : IDisposable
                 MarkTrack(_queue[_currentIndex]);
 
                 _playWhenReady = IsPlaying = _engine.IsPlaying;
-                if (IsPlaying && !_uiUpdatesSuspended)
-                    _timer?.Start();
+                if (IsPlaying) _timer?.Start(); else _timer?.Stop();
 
                 PositionUpdated?.Invoke(TimeSpan.Zero, Duration);
                 TrackChanged?.Invoke(nextTrack);
@@ -292,7 +293,10 @@ public class AudioPlayerService : IDisposable
         _timer.Tick += (_, _) =>
         {
             if (!IsPlaying || CurrentTrack == null)
+            {
+                _timer.Stop();
                 return;
+            }
 
             var pos = Position;
             var dur = Duration;
@@ -350,12 +354,13 @@ public class AudioPlayerService : IDisposable
 
     public int RemainingCount => _currentIndex < 0 ? 0 : Math.Max(0, _queue.Count - 1 - _currentIndex);
 
-    public void SetQueueAndSelect(IEnumerable<TrackItem> tracks, TrackItem selected)
+    public void SetQueueAndSelect(IEnumerable<TrackItem> tracks, TrackItem selected, long likedPlaylistId = 0)
     {
         var incoming = tracks.ToList();
         var previous = CurrentTrack;
         int previousIndex = _currentIndex;
         bool changed = !_queue.SequenceEqual(incoming) || _upNextCount > 0;
+        LikedPlaylistId = likedPlaylistId;
         MarkTrack(null);
         foreach (var t in _queue) t.IsPlaying = false;
         _originalQueue = [.. incoming];
@@ -377,7 +382,8 @@ public class AudioPlayerService : IDisposable
     {
         QueueRevision++;
         InvalidatePreload();
-        if (changed) PlaybackOrderChanged?.Invoke();
+        // Reselecting the same tracks still replaces the queue and its origin.
+        PlaybackOrderChanged?.Invoke();
     }
 
     /// <summary>
@@ -489,6 +495,7 @@ public class AudioPlayerService : IDisposable
         // Empty queue / nothing selected: start playing the first requested track.
         if (_queue.Count == 0 || _currentIndex < 0)
         {
+            LikedPlaylistId = 0;
             _queue = new List<TrackItem>(batch.Count);
             foreach (var t in batch) { t.IsPlaying = false; _queue.Add(t); }
             _originalQueue = [.. _queue];
@@ -573,6 +580,7 @@ public class AudioPlayerService : IDisposable
             if (_queue.Count == 0)
             {
                 _currentIndex = -1;
+                LikedPlaylistId = 0;
             }
             else
             {
@@ -974,16 +982,15 @@ public class AudioPlayerService : IDisposable
         return _queue[_currentIndex];
     }
 
-    public PlayMode CyclePlayMode()
+    public PlayMode NextPlayMode(bool allowHeartbeat)
     {
-        Mode = Mode switch
+        return Mode switch
         {
             PlayMode.Sequential => PlayMode.SingleLoop,
             PlayMode.SingleLoop => PlayMode.Shuffle,
-            PlayMode.Shuffle => PlayMode.Heartbeat,
+            PlayMode.Shuffle when allowHeartbeat => PlayMode.Heartbeat,
             _ => PlayMode.Sequential
         };
-        return Mode;
     }
 
     /// <summary>取消旧预加载；手动切歌可保留目标曲目的热切句柄。</summary>
