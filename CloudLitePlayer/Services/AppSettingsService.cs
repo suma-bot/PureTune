@@ -43,7 +43,7 @@ public class DeviceAudioProfile
 
 public class AppSettings
 {
-    public const string CurrentAppVersion = "1.5.0";
+    public const string CurrentAppVersion = "1.6.0";
 
     public string LastSeenVersion { get; set; } = string.Empty;
     // RosePaper (默认绯红浅白), Porcelain, WarmSand, Carbon, PureBlack, Dynamic

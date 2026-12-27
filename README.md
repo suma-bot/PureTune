@@ -1,6 +1,6 @@
 # PureTune
 
-> 当前版本：**v1.5.0** · 轻量级 Windows 原生桌面音乐播放器 · 基于 **.NET 10 WPF** 与 **BASS 0ms 无缝连播引擎**  
+> 当前版本：**v1.6.0** · 轻量级 Windows 原生桌面音乐播放器 · 基于 **.NET 10 WPF** 与 **BASS 0ms 无缝连播引擎**<br>
 > 原作者：[i-han9](https://github.com/i-han9)
 
 **[下载 Windows 64 位播放器](https://github.com/suma-bot/PureTune/releases/latest/download/PureTune-Windows-x64.zip)** · [查看发布说明](https://github.com/suma-bot/PureTune/releases/latest)
