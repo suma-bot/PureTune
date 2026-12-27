@@ -50,7 +50,13 @@ public partial class App : Application
 
         DiagnosticLogger.Info("App", $"Startup | OS={Environment.OSVersion} | .NET={Environment.Version}");
 
-        if (!isInstallerMode) InstallerWindow.EnsurePlayerShortcut();
+        if (!isInstallerMode)
+        {
+            // 显式绑定进程 AUMID 并同步开始菜单快捷方式，确保 Win11 控制中心与锁屏媒体卡片稳定显示 PureTune 名称与应用图标
+            try { SetCurrentProcessExplicitAppUserModelID(InstallerWindow.AppUserModelId); } catch { }
+            InstallerWindow.EnsurePlayerShortcut();
+        }
+
         var settings = AppSettingsService.Load();
         int monitorHz = AppSettingsService.GetMonitorRefreshRate();
         int fps = settings.TargetFps switch
@@ -88,6 +94,9 @@ public partial class App : Application
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string AppID);
 
     /// <summary>
     /// 任何一处 async void 都可能把异常抛到调度器上。没有这层兜底，

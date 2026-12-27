@@ -32,7 +32,7 @@ public sealed record CloudDrivePage(
 - 原始文件播放必须调用 `GetCloudSongUrlAsync`，请求路径为 `/weapi/cloud/dowonload`（上游拼写）。上游通过当前 Cookie 判定所属账号，客户端还核对 `CloudOwnerId`；不需要向上游传 owner。返回 `Level = null` 表示用户原文件，未声称进行了音质转换。
 - 删除只使用当前登录 Cookie 调 `/weapi/cloud/del`，载荷是单条 `songIds`；同样先核对平台、所有者及有效上传 ID。UI 在调用前确认，成功后重取当前页；上游 `failIds` 或与请求不符的 `succIds` 作为失败处理。
 - `NeteaseCloudException` 提供 `Code`（可空）和 `RequiresLogin`。登录、上游业务失败和无法识别的响应均显式报错。网络故障保持 `HttpRequestException`；取消或请求期间切换账号保持 `OperationCanceledException`。空云盘是成功的空页。
-- 原有 `GetSongUrlAsync` 缓存按账号及会话代次隔离，退出、扫码成功、账号变化和显式清缓存都会失效；旧请求不可返回或回写地址。普通取地址请求只在全部候选网络失败时抛网络异常；至少一次有效 JSON 响应但没有可播地址时返回空。返回编号不符、缺失编号、试听片段和非 HTTP(S) 地址被拒绝。
+- 普通歌曲的地址缓存保留 ReplayGain 和峰值，按账号及会话代次隔离，退出、扫码成功、账号变化和显式清缓存都会失效。`GetSongUrlDetailedAsync` 通过 `FailureReason` 区分网络故障和歌曲不可用，调用方取消仍抛出 `OperationCanceledException`。返回编号不符、缺失编号、试听片段和非 HTTP(S) 地址被拒绝。
 
 覆盖：分页边界与溢出、原始 ID 与匹配 ID 分离、整页失效记录、未匹配文件、原始文件路由、所有者保护、失败/登录状态、HTTP/JSON 错误、删除确认结果、取消、退出时的迟到响应、签名缓存和写入竞态、错曲与试听片段拒绝。
 

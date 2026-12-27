@@ -25,6 +25,9 @@ public sealed class GlobalHotkeyService : IDisposable
 
     private readonly IntPtr _hwnd;
     private readonly HashSet<int> _registeredIds = new();
+    private readonly HashSet<(uint Mods, uint Vk)> _registeredKeys = new();
+    internal bool Owns(ModifierKeys mods, Key key) =>
+        _registeredKeys.Contains(((uint)mods, (uint)KeyInterop.VirtualKeyFromKey(key)));
     private readonly HashSet<HotkeyAction> _failedActions = new();
     private bool _disposed;
 
@@ -64,6 +67,7 @@ public sealed class GlobalHotkeyService : IDisposable
         if (RegisterHotKey(_hwnd, id, flags, vk))
         {
             _registeredIds.Add(id);
+            _registeredKeys.Add((mods, vk));
         }
         else
         {
@@ -92,6 +96,7 @@ public sealed class GlobalHotkeyService : IDisposable
         foreach (int id in _registeredIds)
             UnregisterHotKey(_hwnd, id);
         _registeredIds.Clear();
+        _registeredKeys.Clear();
     }
 
     public void Dispose()

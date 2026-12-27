@@ -123,7 +123,8 @@ await Check("request timeouts are network errors, not user cancellations", async
     f.Handler.Responder = (_, _) => throw new TaskCanceledException("HTTP timeout", new TimeoutException());
     await Throws<HttpRequestException>(() => f.Client.GetCloudDrivePageAsync());
     await Throws<HttpRequestException>(() => f.Client.GetCloudSongUrlAsync(Owned()));
-    await Throws<HttpRequestException>(() => f.Client.GetSongUrlAsync(987, AudioQuality.Standard));
+    var timeout = await f.Client.GetSongUrlDetailedAsync(987, AudioQuality.Standard);
+    Equal(NeteaseApiClient.SongUrlFailureReason.NetworkOrPolicyError, timeout.FailureReason);
 });
 await Check("in-flight cloud cancellation remains cancellation", async () =>
 {
@@ -132,7 +133,7 @@ await Check("in-flight cloud cancellation remains cancellation", async () =>
     f.Handler.Responder = async (_, ct) => { started.SetResult(); return await new TaskCompletionSource<HttpResponseMessage>().Task.WaitAsync(ct); };
     using var cancel = new CancellationTokenSource();
     var pending = f.Client.GetCloudDrivePageAsync(ct: cancel.Token);
-    await started.Task; cancel.Cancel();
+    await started.Task.WaitAsync(TimeSpan.FromSeconds(5)); cancel.Cancel();
     await Throws<OperationCanceledException>(() => pending);
 });
 await Check("raw playback and deletion reject other owners and sources before sending", async () =>
@@ -145,7 +146,7 @@ await Check("raw playback and deletion reject other owners and sources before se
     }
     var invalid = Owned(); invalid.Id = 0;
     await Throws<NeteaseCloudException>(() => f.Client.DeleteCloudTrackAsync(invalid));
-    Equal(1, f.Handler.Paths.Count); // Only the fake account query.
+    Equal(2, f.Handler.Paths.Count); // Only the fake account and membership queries.
 });
 await Check("raw playback rejects missing addresses and non-HTTP schemes", async () =>
 {
@@ -185,13 +186,16 @@ await Check("ordinary URL cache is reused only inside one session", async () =>
 {
     using var f = await Fixture.LoggedIn();
     f.Json = SongUrl("old");
-    Equal("https://example.invalid/old", (await f.Client.GetSongUrlAsync(987, AudioQuality.Standard)).Url);
+    Equal("https://m801.music.126.net/old", (await f.Client.GetSongUrlAsync(987, AudioQuality.Standard)).Url);
     var requests = f.Handler.Paths.Count;
-    await f.Client.GetSongUrlAsync(987, AudioQuality.Standard); Equal(requests, f.Handler.Paths.Count);
+    var cached = await f.Client.GetSongUrlDetailedAsync(987, AudioQuality.Standard);
+    Equal(requests, f.Handler.Paths.Count);
+    Equal<double?>(-3.5, cached.ReplayGainDb);
+    Equal<double?>(0.9, cached.ReplayPeak);
     await Throws<OperationCanceledException>(() => f.Client.GetSongUrlAsync(987, AudioQuality.Standard, new CancellationToken(true)));
     f.Client.Logout(); await f.Login(43); f.Json = SongUrl("new");
-    Equal("https://example.invalid/new", (await f.Client.GetSongUrlAsync(987, AudioQuality.Standard)).Url);
-    Equal(requests + 2, f.Handler.Paths.Count);
+    Equal("https://m801.music.126.net/new", (await f.Client.GetSongUrlAsync(987, AudioQuality.Standard)).Url);
+    Equal(requests + 3, f.Handler.Paths.Count);
 });
 await Check("clear-cache generation blocks stale URL return and stale cache writes", async () =>
 {
@@ -203,7 +207,7 @@ await Check("clear-cache generation blocks stale URL return and stale cache writ
     response.SetResult(JsonResponse(SongUrl("stale")));
     await Throws<OperationCanceledException>(() => pending);
     f.Handler.Responder = null; f.Json = SongUrl("fresh");
-    Equal("https://example.invalid/fresh", (await f.Client.GetSongUrlAsync(987, AudioQuality.Standard)).Url);
+    Equal("https://m801.music.126.net/fresh", (await f.Client.GetSongUrlAsync(987, AudioQuality.Standard)).Url);
 });
 await Check("late profile refresh cannot resurrect a logged-out account", async () =>
 {
@@ -220,9 +224,13 @@ await Check("ordinary URL distinguishes all-network failure from an unavailable 
 {
     using var f = await Fixture.LoggedIn();
     f.Handler.Responder = (_, _) => throw new HttpRequestException("offline");
-    await Throws<HttpRequestException>(() => f.Client.GetSongUrlAsync(987, AudioQuality.Standard));
+    var failed = await f.Client.GetSongUrlDetailedAsync(987, AudioQuality.Standard);
+    Equal(NeteaseApiClient.SongUrlFailureReason.NetworkOrPolicyError, failed.FailureReason);
+    Equal<string?>(null, failed.Url);
     f.Handler.Responder = null; f.Json = """{"code":200,"data":[{"id":987,"url":null}]}""";
-    Equal<string?>(null, (await f.Client.GetSongUrlAsync(987, AudioQuality.Standard)).Url);
+    var unavailable = await f.Client.GetSongUrlDetailedAsync(987, AudioQuality.Standard);
+    Equal(NeteaseApiClient.SongUrlFailureReason.CopyrightOrUnavailable, unavailable.FailureReason);
+    Equal<string?>(null, unavailable.Url);
 });
 await Check("ordinary URL refuses trials, different or missing IDs and invalid schemes", async () =>
 {
@@ -233,14 +241,16 @@ await Check("ordinary URL refuses trials, different or missing IDs and invalid s
         Equal<string?>(null, (await f.Client.GetSongUrlAsync(987, AudioQuality.Standard)).Url);
     }
     f.Json = SongUrl("full");
-    Equal("https://example.invalid/full", (await f.Client.GetSongUrlAsync(987, AudioQuality.Standard)).Url);
+    Equal("https://m801.music.126.net/full", (await f.Client.GetSongUrlAsync(987, AudioQuality.Standard)).Url);
 });
 await Check("ordinary cancellation stops fallback requests", async () =>
 {
     using var f = await Fixture.LoggedIn();
-    f.Handler.Responder = (_, _) => throw new OperationCanceledException();
-    await Throws<OperationCanceledException>(() => f.Client.GetSongUrlAsync(987, AudioQuality.HiRes));
-    Equal(2, f.Handler.Paths.Count);
+    using var cancel = new CancellationTokenSource();
+    var before = f.Handler.Paths.Count;
+    f.Handler.Responder = (_, ct) => { cancel.Cancel(); throw new OperationCanceledException(ct); };
+    await Throws<OperationCanceledException>(() => f.Client.GetSongUrlAsync(987, AudioQuality.HiRes, cancel.Token));
+    Equal(before + 1, f.Handler.Paths.Count);
 });
 Console.WriteLine($"CloudChecks: {checks - failures}/{checks} passed. Fake handlers only; no account or external HTTP access.");
 return failures == 0 ? 0 : 1;
@@ -262,7 +272,7 @@ static async Task Throws<T>(Func<Task> action, Func<T, bool>? predicate = null) 
     throw new Exception("Expected " + typeof(T).Name);
 }
 static TrackItem Owned(long owner = 42) => new() { Id = 987, CloudOwnerId = owner, Source = MusicSource.Netease };
-static string SongUrl(string name) => "{\"code\":200,\"data\":[{\"id\":987,\"url\":\"https://example.invalid/" + name + "\",\"size\":123,\"level\":\"standard\"}]}";
+static string SongUrl(string name) => "{\"code\":200,\"data\":[{\"id\":987,\"url\":\"https://m801.music.126.net/" + name + "\",\"size\":123,\"level\":\"standard\",\"gain\":-3.5,\"peak\":0.9}]}";
 static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
 sealed class Fixture : IDisposable
@@ -273,9 +283,16 @@ sealed class Fixture : IDisposable
     public Fixture()
     {
         var path = Path.Combine(Environment.CurrentDirectory, "tests", "CloudChecks", "artifacts", "sessions", Guid.NewGuid().ToString("N"), "session.json");
-        Client = new NeteaseApiClient(Handler, path);
+        Client = new NeteaseApiClient(Handler, path, new NeteaseAudioUrlPolicy(
+            (_, _) => ValueTask.FromResult(new[] { IPAddress.Parse("8.8.8.8") }),
+            (_, _, _) => ValueTask.FromException<Stream>(new InvalidOperationException("Unexpected audio connection"))));
     }
-    public async Task Login(long user = 42) { Handler.UserId = user; await Client.RefreshUserProfileAsync(); }
+    public async Task Login(long user = 42)
+    {
+        Handler.UserId = user;
+        var result = await Client.LoginWithCookieAsync("MUSIC_U=offline-fixture");
+        if (!result.Ok || Client.CurrentUser.UserId != user) throw new InvalidOperationException("Fixture login failed");
+    }
     public static async Task<Fixture> LoggedIn() { var f = new Fixture(); await f.Login(); return f; }
     public void Dispose() => Client.Dispose();
 }
@@ -289,13 +306,14 @@ sealed class FakeHandler : HttpMessageHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var uri = request.RequestUri!;
-        if (uri.Host is not ("music.163.com" or "interface3.music.163.com") || uri.Scheme != "https") throw new Exception("Unexpected upstream address");
+        if (uri.Host is not ("music.163.com" or "interfacepc.music.163.com") || uri.Scheme != "https") throw new Exception("Unexpected upstream address");
         if (request.Method != HttpMethod.Post) throw new Exception("Expected POST");
         var body = await request.Content!.ReadAsStringAsync(cancellationToken);
         if (!body.StartsWith("params=", StringComparison.Ordinal)) throw new Exception("Expected production encryption");
         if (uri.AbsolutePath.StartsWith("/weapi/") && !body.Contains("encSecKey=", StringComparison.Ordinal)) throw new Exception("Missing WEAPI key");
         Paths.Add(uri.AbsolutePath);
-        if (!InterceptProfile && uri.AbsolutePath == "/weapi/nuser/account/get")
+        if (uri.AbsolutePath == "/weapi/music-vip-membership/client/vip/info") return Response("{\"code\":200}");
+        if (!InterceptProfile && uri.AbsolutePath == "/weapi/w/nuser/account/get")
             return Response("{\"code\":200,\"profile\":{\"userId\":" + UserId + ",\"nickname\":\"offline fixture\"}}");
         if (Responder != null) return await Responder(request, cancellationToken);
         return Response(Json);

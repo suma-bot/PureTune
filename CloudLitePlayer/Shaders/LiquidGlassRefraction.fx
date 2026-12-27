@@ -1,77 +1,68 @@
-// Apple Liquid Glass Physical Edge Refraction + Chromatic Aberration Pixel Shader (ps_3_0)
-// Mounted ONLY on dedicated background VisualBrush host (never on foreground UI/text containers).
-
-sampler2D implicitInput : register(s0);
-
-// Control actual pixel dimensions (width, height) for aspect-correct SDF rounded pill & bevel
+// Pixel coordinates are relative to the clipped background, never the transport controls.
+sampler2D scene : register(s0);
 float2 ControlSize : register(c0);
-// Pill corner radius in pixels (e.g., 28.0)
 float CornerRadius : register(c1);
-// Edge refraction bevel width in pixels (default 14.0)
 float BevelWidth : register(c2);
-// Refraction bend strength (default 0.035)
 float RefractionStrength : register(c3);
-// Edge RGB chromatic dispersion strength (default 0.008)
 float ChromaticAberration : register(c4);
+float RimHighlightStrength : register(c5);
+float VibrancyBoost : register(c6);
+float2 MouseUv : register(c7);
+float HoverGlowStrength : register(c8);
 
-float sdRoundedBox(float2 p, float2 b, float r)
+float sdRoundedBox(float2 p, float2 halfSize, float r)
 {
-    float2 q = abs(p) - b + r;
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    float2 q = abs(p) - halfSize + r;
+    return length(max(q, 0.0)) + min(0.0, max(q.x, q.y)) - r;
 }
 
-float4 sampleSoft(float2 coord, float2 blurStep)
+float4 softSample(float2 uv, float2 texel)
 {
-    float2 c = clamp(coord, 0.002, 0.998);
-    float4 s0 = tex2D(implicitInput, clamp(c + float2(-blurStep.x, -blurStep.y), 0.002, 0.998));
-    float4 s1 = tex2D(implicitInput, clamp(c + float2( blurStep.x, -blurStep.y), 0.002, 0.998));
-    float4 s2 = tex2D(implicitInput, clamp(c + float2(-blurStep.x,  blurStep.y), 0.002, 0.998));
-    float4 s3 = tex2D(implicitInput, clamp(c + float2( blurStep.x,  blurStep.y), 0.002, 0.998));
-    return (s0 + s1 + s2 + s3) * 0.25;
+    // Rotated grid, inset half a texel to avoid transparent texture borders.
+    float2 a = float2(0.42, 0.17) * texel;
+    float2 b = float2(-0.17, 0.42) * texel;
+    float2 lo = 0.5 * texel;
+    float2 hi = 1.0 - lo;
+    return 0.25 * (tex2D(scene, clamp(uv+a,lo,hi)) + tex2D(scene, clamp(uv-a,lo,hi))
+                 + tex2D(scene, clamp(uv+b,lo,hi)) + tex2D(scene, clamp(uv-b,lo,hi)));
 }
 
-float4 main(float2 uv : TEXCOORD) : COLOR
+float4 main(float2 uv : TEXCOORD0) : COLOR0
 {
-    float2 size = max(ControlSize, float2(1.0, 1.0));
-    float2 halfSize = size * 0.5;
-    float r = min(CornerRadius, min(halfSize.x, halfSize.y));
-    float bevel = max(BevelWidth, 1.0);
-
-    // Center-origin pixel coordinate
+    float2 size = max(ControlSize, 2.0);
+    float2 texel = 1.0 / size;
+    float2 h = 0.5 * size;
     float2 p = (uv - 0.5) * size;
-    float dist = sdRoundedBox(p, halfSize, r);
-
-    // Light 4-tap softening step (~1.2px) so refracted bevel patterns remain crisp & recognizable
-    float2 blurStep = 1.2 / size;
-
-    // Flat center region (dist <= -BevelWidth): zero distortion, clean output
-    if (dist <= -bevel)
+    float r = min(CornerRadius, min(h.x,h.y));
+    float d = sdRoundedBox(p,h,r);
+    float2 dx = float2(0.5,0);
+    float2 grad = float2(sdRoundedBox(p+dx,h,r)-sdRoundedBox(p-dx,h,r),
+                         sdRoundedBox(p+dx.yx,h,r)-sdRoundedBox(p-dx.yx,h,r));
+    float2 n = grad * rsqrt(max(dot(grad,grad), 0.00001));
+    float t = saturate(1.0 + d / max(1.0, min(BevelWidth, min(h.x,h.y))));
+    float slope = pow(t,1.65) * (1.0 - 0.18*t);
+    float2 bend = n * (min(size.x,size.y) * slope) * texel;
+    float2 green = uv - bend * RefractionStrength;
+    float2 split = bend * ChromaticAberration;
+    float4 g = softSample(green,texel);
+    float4 red = softSample(green+split,texel);
+    float4 blue = softSample(green-split,texel);
+    // WPF surfaces are premultiplied. Match the displaced channels to the central coverage.
+    float3 rgb = float3(red.r * g.a / max(red.a,0.0001), g.g, blue.b * g.a / max(blue.a,0.0001));
+    float lum = dot(rgb,float3(0.299,0.587,0.114));
+    rgb = clamp(lerp(lum.xxx,rgb,VibrancyBoost),0.0,g.a);
+    float fresnel = t*t*t;
+    float rimBand = 1.0 - smoothstep(0.0,2.15,abs(d));
+    float diagonal = dot(n,float2(-0.707107,-0.707107));
+    float key = saturate(diagonal);
+    float fill = saturate(-diagonal);
+    float spec = (0.18 + 0.82*key*key + 0.46*fill*fill) * (0.72*rimBand + 0.28*fresnel);
+    [branch] if (HoverGlowStrength > 0.001)
     {
-        return sampleSoft(uv, blurStep);
+        float2 delta = (uv - MouseUv) * size / max(1.0, min(size.x,size.y));
+        float glow = exp2(-1.18 * dot(delta,delta));
+        spec += saturate(HoverGlowStrength)*glow*(0.23 + 0.52*fresnel + 0.53*rimBand);
     }
-
-    // Bevel progress t in [0, 1] from inner bevel edge to outer pill edge, curved lens profile t^2
-    float t = saturate(1.0 + dist / bevel);
-    float curve = t * t;
-
-    // SDF gradient -> outward unit normal pointing toward pill edge
-    float eps = 0.75;
-    float gx = sdRoundedBox(p + float2(eps, 0.0), halfSize, r) - sdRoundedBox(p - float2(eps, 0.0), halfSize, r);
-    float gy = sdRoundedBox(p + float2(0.0, eps), halfSize, r) - sdRoundedBox(p - float2(0.0, eps), halfSize, r);
-    float2 grad = float2(gx, gy);
-    float gradLen = max(length(grad), 0.0001);
-    float2 normal = grad / gradLen;
-
-    // Isotropic pixel-space refraction shift converted cleanly back to UV space
-    float refDim = min(size.x, size.y);
-    float2 normalUv = normal * (refDim / size);
-    float2 offset = normalUv * (curve * RefractionStrength * 2.6);
-    float2 disp = normalUv * (curve * ChromaticAberration * 2.2);
-
-    // 3-channel RGB chromatic dispersion sampling along the curved glass bevel
-    float4 sampleR = sampleSoft(uv - offset - disp, blurStep);
-    float4 sampleG = sampleSoft(uv - offset, blurStep);
-    float4 sampleB = sampleSoft(uv - offset + disp, blurStep);
-
-    return float4(sampleR.r, sampleG.g, sampleB.b, sampleG.a);
+    // Keep the existing rounded clip as the single coverage mask.
+    return float4(lerp(rgb,g.aaa,saturate(spec * RimHighlightStrength)),g.a);
 }

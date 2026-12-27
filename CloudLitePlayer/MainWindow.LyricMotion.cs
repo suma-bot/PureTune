@@ -10,8 +10,8 @@ namespace CloudLitePlayer;
 
 public partial class MainWindow
 {
-    private const double LyricAnchor = 0.46;
-    private const double RestScale = 0.90;
+    private const double LyricAnchor = 0.30;
+    private const double RestScale = 0.93;
     private readonly LyricViewport _lyricViewport;
     private readonly DispatcherTimer _browseTimer = new() { Interval = TimeSpan.FromSeconds(3.5) };
     private readonly Dictionary<int, LyricMotion> _motions = new(24);
@@ -67,7 +67,7 @@ public partial class MainWindow
         {
             if (Offset.X == 0 && Offset.Velocity == 0 && Zoom.X == 0 && Zoom.Velocity == 0) return false;
             bool moving = Offset.Advance(dt, 135, 18, 0.15);
-            bool scaling = Zoom.Advance(dt, 180, 20, 0.00025);
+            bool scaling = Zoom.Advance(dt, 260, 31, 0.0012);
             if (Move.Y != Offset.X) Move.Y = Offset.X;
             double size = TargetScale + Zoom.X;
             if (Scale.ScaleX != size) Scale.ScaleX = Scale.ScaleY = size;
@@ -95,10 +95,11 @@ public partial class MainWindow
             LyricsItemsControl.ItemContainerGenerator.ContainerFromIndex(index) is not FrameworkElement row ||
             row.ActualHeight <= 0 || LyricsScrollViewer.ViewportHeight <= 0) return;
 
+        immediate |= !CanAnimateLyrics || _isDraggingSlider;
         var viewer = LyricsScrollViewer;
-        // The translation is on the inner border, not the untransformed container.
+        // Align the row top edge to the upper-third anchor so wrapped/translated lines never jump vertically.
         double offset = viewer.VerticalOffset;
-        double desired = offset + row.TranslatePoint(default, viewer).Y + row.ActualHeight * 0.5
+        double desired = offset + row.TranslatePoint(default, viewer).Y
                          - viewer.ViewportHeight * LyricAnchor;
         double dpi = VisualTreeHelper.GetDpi(viewer).DpiScaleY;
         double target = Math.Clamp(Math.Round(desired * dpi) / dpi, 0, viewer.ScrollableHeight);
@@ -163,7 +164,7 @@ public partial class MainWindow
 
     private void RenderLyricSprings(object? sender, EventArgs e)
     {
-        if (!_isLyricsViewOpen || MainWindowHidden || !_lyricsBound)
+        if (!CanAnimateLyrics || !_lyricsBound)
         {
             ClearLyricWaveTransforms();
             return;
@@ -173,6 +174,7 @@ public partial class MainWindow
         _springTick = now;
         bool running = false;
         foreach (var motion in _motions.Values) running |= motion.Advance(dt);
+        if (_breaks.Length > 0 && !_isDraggingSlider) UpdateBreath(_player.Position);
         if (!running) UnhookSprings();
     }
 

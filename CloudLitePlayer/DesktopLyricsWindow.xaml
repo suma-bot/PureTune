@@ -147,8 +147,8 @@
                         <TextBlock x:Name="ModeToggleBtnText" Text="歌词页" FontSize="11.5" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
                     </Button>
 
-                    <!-- 翻译开关按钮（译） -->
-                    <Button x:Name="DeskTranslateBtn" Width="26" Height="24" Margin="2,0,4,0" Cursor="Hand"
+                    <!-- 翻译开关按钮（译）与音译开关按钮（音） -->
+                    <Button x:Name="DeskTranslateBtn" Width="26" Height="24" Margin="2,0,2,0" Cursor="Hand"
                             ToolTip="歌词翻译开关" Click="TranslateBtn_Click">
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
@@ -160,6 +160,20 @@
                             </ControlTemplate>
                         </Button.Template>
                         <TextBlock x:Name="DeskTranslateBtnText" Text="译" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
+                    </Button>
+
+                    <Button x:Name="DeskRomajiBtn" Width="26" Height="24" Margin="1,0,4,0" Cursor="Hand"
+                            ToolTip="音译开关（罗马音 / 粤拼 / 注音）" Click="RomajiBtn_Click">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}"
+                                        BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="1" CornerRadius="7">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <TextBlock x:Name="DeskRomajiBtnText" Text="音" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
                     </Button>
 
                     <Border Width="1" Height="14" Background="#2EFFFFFF" Margin="4,0" VerticalAlignment="Center"/>
@@ -231,7 +245,10 @@
                                   Fill="#E6FFFFFF" Width="11" Height="11" Stretch="Uniform"/>
                         </Button>
                         <Button Style="{StaticResource DeskIconBtnStyle}" Margin="1,0,0,0" ToolTip="关闭桌面歌词" Click="CloseBtn_Click">
-                            <TextBlock Text="✕" FontSize="11.5" Foreground="#D8FFFFFF"/>
+                            <Canvas Width="10" Height="10" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Path Data="M 1.8,1.8 L 8.2,8.2 M 8.2,1.8 L 1.8,8.2" Stroke="#E0FFFFFF"
+                                      StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            </Canvas>
                         </Button>
                     </StackPanel>
                 </WrapPanel>
@@ -260,6 +277,19 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <StackPanel Margin="4,8,4,8" Opacity="{Binding LineOpacity}">
+                                            <StackPanel.Style>
+                                                <Style TargetType="StackPanel">
+                                                    <Style.Triggers>
+                                                        <Trigger Property="local:LyricViewport.Near" Value="True">
+                                                            <Setter Property="Effect">
+                                                                <Setter.Value>
+                                                                    <DropShadowEffect Color="#000000" BlurRadius="10" ShadowDepth="1.5" Direction="270" Opacity="0.72"/>
+                                                                </Setter.Value>
+                                                            </Setter>
+                                                        </Trigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </StackPanel.Style>
                                             <TextBlock Text="{Binding Text}"
                                                        FontFamily="Segoe UI, Microsoft YaHei UI"
                                                        FontSize="{Binding MainFontSize}"
@@ -273,7 +303,30 @@
                                                             <Trigger Property="local:LyricViewport.Near" Value="True">
                                                                 <Setter Property="Effect">
                                                                     <Setter.Value>
-                                                                        <DropShadowEffect Color="#000000" BlurRadius="8" ShadowDepth="1.4" Direction="270" Opacity="0.90"/>
+                                                                        <!-- 极细 360° 柔焦暗外描边：浅色壁纸/纯白网页/明亮游戏下清晰锐利 -->
+                                                                        <DropShadowEffect Color="#000000" BlurRadius="3.0" ShadowDepth="0" Opacity="1.0"/>
+                                                                    </Setter.Value>
+                                                                </Setter>
+                                                            </Trigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                            <TextBlock Text="{Binding Romaji}"
+                                                       FontFamily="Segoe UI, Microsoft YaHei UI"
+                                                       FontSize="{Binding RomajiFontSize}"
+                                                       FontWeight="Medium"
+                                                       Foreground="#DCFFFFFF"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,2,0,0"
+                                                       Visibility="{Binding ShouldShowRomaji, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Style.Triggers>
+                                                            <Trigger Property="local:LyricViewport.Near" Value="True">
+                                                                <Setter Property="Effect">
+                                                                    <Setter.Value>
+                                                                        <DropShadowEffect Color="#000000" BlurRadius="2.5" ShadowDepth="0" Opacity="1.0"/>
                                                                     </Setter.Value>
                                                                 </Setter>
                                                             </Trigger>
@@ -285,7 +338,7 @@
                                                        FontFamily="Segoe UI, Microsoft YaHei UI"
                                                        FontSize="{Binding TransFontSize}"
                                                        FontWeight="Medium"
-                                                       Foreground="#E4FFFFFF"
+                                                       Foreground="#ECFFFFFF"
                                                        TextWrapping="Wrap"
                                                        Margin="0,3,0,0"
                                                        Visibility="{Binding ShouldShowTranslation, Converter={StaticResource BoolToVis}}">
@@ -295,7 +348,7 @@
                                                             <Trigger Property="local:LyricViewport.Near" Value="True">
                                                                 <Setter Property="Effect">
                                                                     <Setter.Value>
-                                                                        <DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="1" Direction="270" Opacity="0.86"/>
+                                                                        <DropShadowEffect Color="#000000" BlurRadius="2.6" ShadowDepth="0" Opacity="1.0"/>
                                                                     </Setter.Value>
                                                                 </Setter>
                                                             </Trigger>
@@ -313,28 +366,34 @@
 
                     <StackPanel x:Name="ImmersiveFallbackPanel" VerticalAlignment="Center" HorizontalAlignment="Center"
                                 Visibility="Collapsed" IsHitTestVisible="False">
+                        <StackPanel.Effect>
+                            <DropShadowEffect Color="#000000" BlurRadius="10" ShadowDepth="1.5" Direction="270" Opacity="0.72"/>
+                        </StackPanel.Effect>
                         <TextBlock x:Name="ImmersiveFallbackTitle" Text="PureTune"
                                    FontFamily="Segoe UI, Microsoft YaHei UI"
                                    FontSize="22" FontWeight="Bold" Foreground="#FFFFFFFF"
                                    TextAlignment="Center" TextWrapping="Wrap">
                             <TextBlock.Effect>
-                                <DropShadowEffect Color="#000000" BlurRadius="8" ShadowDepth="1.5" Direction="270" Opacity="0.90"/>
+                                <DropShadowEffect Color="#000000" BlurRadius="3.0" ShadowDepth="0" Opacity="1.0"/>
                             </TextBlock.Effect>
                         </TextBlock>
                         <TextBlock x:Name="ImmersiveFallbackSub" Text=""
                                    FontFamily="Segoe UI, Microsoft YaHei UI"
-                                   FontSize="14" FontWeight="Medium" Foreground="#D8FFFFFF"
+                                   FontSize="14" FontWeight="Medium" Foreground="#E8FFFFFF"
                                    TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,0">
                             <TextBlock.Effect>
-                                <DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="1" Direction="270" Opacity="0.85"/>
+                                <DropShadowEffect Color="#000000" BlurRadius="2.6" ShadowDepth="0" Opacity="1.0"/>
                             </TextBlock.Effect>
                         </TextBlock>
                     </StackPanel>
                 </Grid>
 
-                <!-- 模式 B：传统单行悬浮模式（居中主歌词 + 译文） -->
+                <!-- 模式 B：传统单行悬浮模式（居中主歌词 + 译文；双层极细暗描边 + 柔焦底影） -->
                 <Grid x:Name="ClassicLyricsContainer" Margin="20,0,20,12" VerticalAlignment="Center" Visibility="Collapsed">
                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Stretch" IsHitTestVisible="False">
+                        <StackPanel.Effect>
+                            <DropShadowEffect Color="#000000" BlurRadius="10" ShadowDepth="1.5" Direction="270" Opacity="0.74"/>
+                        </StackPanel.Effect>
                         <TextBlock x:Name="MainLyricText"
                                    Text="PureTune"
                                    FontFamily="Segoe UI, Microsoft YaHei UI"
@@ -349,7 +408,22 @@
                                 <TranslateTransform x:Name="MainLyricTranslate" Y="0"/>
                             </TextBlock.RenderTransform>
                             <TextBlock.Effect>
-                                <DropShadowEffect Color="#000000" BlurRadius="8" ShadowDepth="1.5" Direction="270" Opacity="0.92"/>
+                                <DropShadowEffect Color="#000000" BlurRadius="3.2" ShadowDepth="0" Opacity="1.0"/>
+                            </TextBlock.Effect>
+                        </TextBlock>
+
+                        <TextBlock x:Name="RomajiLyricText"
+                                   Text=""
+                                   FontFamily="Segoe UI, Microsoft YaHei UI"
+                                   FontSize="15" FontWeight="Medium"
+                                   Foreground="#E0FFFFFF"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   TextTrimming="CharacterEllipsis"
+                                   Margin="0,3,0,0"
+                                   Visibility="Collapsed">
+                            <TextBlock.Effect>
+                                <DropShadowEffect Color="#000000" BlurRadius="2.5" ShadowDepth="0" Opacity="1.0"/>
                             </TextBlock.Effect>
                         </TextBlock>
 
@@ -357,14 +431,14 @@
                                    Text=""
                                    FontFamily="Segoe UI, Microsoft YaHei UI"
                                    FontSize="16" FontWeight="Medium"
-                                   Foreground="#E8FFFFFF"
+                                   Foreground="#EEFFFFFF"
                                    TextAlignment="Center"
                                    TextWrapping="Wrap"
                                    TextTrimming="CharacterEllipsis"
                                    Margin="0,5,0,0"
                                    Visibility="Collapsed">
                             <TextBlock.Effect>
-                                <DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="1" Direction="270" Opacity="0.88"/>
+                                <DropShadowEffect Color="#000000" BlurRadius="2.6" ShadowDepth="0" Opacity="1.0"/>
                             </TextBlock.Effect>
                         </TextBlock>
                     </StackPanel>

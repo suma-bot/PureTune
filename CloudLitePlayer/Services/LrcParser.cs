@@ -15,13 +15,16 @@ public static partial class LrcParser
     [GeneratedRegex(@"\((\d+),(\d+),\d+\)([^\(]*)")]
     private static partial Regex YrcWordRegex();
 
+    [GeneratedRegex(@"([^\(]+)\((\d+),(\d+)\)")]
+    private static partial Regex SuffixWordRegex();
+
     public static List<LyricLine> Parse(string? lrc, string? tlyric = null, string? romalrc = null, string? yrc = null)
     {
-        var yrcLines = ParseYrc(yrc);
+        var yrcLines = ParseYrc(string.IsNullOrWhiteSpace(yrc) && lrc?.Contains("]") == true && lrc.Contains('(') ? lrc : yrc);
         var transEntries = ParseSingle(tlyric, isAuxiliary: true);
         var romaEntries = ParseSingle(romalrc, isAuxiliary: true);
 
-        if (yrcLines.Count >= 2)
+        if (yrcLines.Any(line => line.HasTimedWords))
         {
             // 部分网易云歌曲的作词/作曲/编曲等头部信息只存在于 lrc 中而不在 yrc 中：
             // 将 lrc 里早于首句 YRC 演唱时间且未重复的头部元信息行自动补齐到顶部
@@ -153,17 +156,18 @@ public static partial class LrcParser
 
             var body = lm.Groups[3].Value;
             var wordMatches = YrcWordRegex().Matches(body);
-            if (wordMatches.Count == 0)
-                continue;
+            bool suffix = wordMatches.Count == 0;
+            if (suffix) wordMatches = SuffixWordRegex().Matches(body);
+            if (wordMatches.Count == 0) continue;
 
             var words = new List<LyricWord>(wordMatches.Count);
             var sb = new System.Text.StringBuilder(body.Length);
             foreach (Match wm in wordMatches)
             {
-                if (!long.TryParse(wm.Groups[1].ValueSpan, out long wStartMs) ||
-                    !long.TryParse(wm.Groups[2].ValueSpan, out long wDurMs))
+                if (!long.TryParse(wm.Groups[suffix ? 2 : 1].ValueSpan, out long wStartMs) ||
+                    !long.TryParse(wm.Groups[suffix ? 3 : 2].ValueSpan, out long wDurMs))
                     continue;
-                string wText = wm.Groups[3].Value;
+                string wText = wm.Groups[suffix ? 1 : 3].Value;
                 if (wText.Length == 0)
                     continue;
                 sb.Append(wText);
@@ -184,6 +188,7 @@ public static partial class LrcParser
                 Time = TimeSpan.FromMilliseconds(lineStartMs),
                 Duration = TimeSpan.FromMilliseconds(Math.Max(300, lineDurMs)),
                 Text = fullText,
+                HasTimedWords = true,
                 Words = words
             });
         }

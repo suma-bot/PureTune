@@ -14,6 +14,11 @@ public partial class NeteaseApiClient : IDisposable
     private const string PcAppVersion = "3.1.29.205117";
     private const string PcOsVersion = "Microsoft-Windows-10-Professional-build-19045-64bit";
     private const string PcChannel = "netease";
+    private const string ClientLogOs = "osx";
+    private const string ClientLogAppVersion = "3.1.10.5100";
+    private const string ClientLogOsVersion = "15.5";
+    private const string ClientLogUserAgent =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
     private const string UserAgent =
         "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.1.29.205117";
     private const string WeApiUserAgent =
@@ -35,7 +40,7 @@ public partial class NeteaseApiClient : IDisposable
     // Read and update this generation only under _urlCacheLock.
     private long _identityGeneration;
     private QrCandidate? _qrCandidate;
-    private readonly Dictionary<(long SongId, AudioQuality Quality), (string Url, string? Level, long Size, DateTime ExpiresAt)> _urlCache = new();
+    private readonly Dictionary<(long SongId, AudioQuality Quality), (string Url, string? Level, long Size, double? ReplayGainDb, double? ReplayPeak, DateTime ExpiresAt)> _urlCache = new();
     private readonly Dictionary<long, long> _urlCacheVersions = new();
     // Explicit account resets cancel the caller; a ticket rotation only supersedes the signed URL.
     private long _lastPlaybackResetRevision;
@@ -267,8 +272,59 @@ public partial class NeteaseApiClient : IDisposable
             UserAgent, cookies, ct);
     }
 
+    /// <summary>
+    /// 专用 clientlog 上报通道（使用隔离的临时 CookieContainer 与 os=osx 身份，且 header 序列化为 JSON 字符串），
+    /// 严禁污染主会话 _cookies 中的 os=pc，避免影响 VIP / Hi-Res 直链与扫码登录。
+    /// </summary>
+    private async Task<JsonDocument> PostClientLogEApiAsync(string apiPath, object payload,
+        CancellationToken ct = default, string? baseUrlOverride = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        var logCookies = new CookieContainer();
+        lock (_urlCacheLock)
+        {
+            foreach (var name in new[] { "MUSIC_U", "MUSIC_A", "NMTID", "deviceId", "__csrf", "__csrf_token" })
+            {
+                var value = CookieValue(_cookies, name);
+                if (value.Length > 0) AddCookie(logCookies, name, value);
+            }
+        }
+        AddCookie(logCookies, "os", ClientLogOs);
+        AddCookie(logCookies, "appver", ClientLogAppVersion);
+        AddCookie(logCookies, "osver", ClientLogOsVersion);
+        AddCookie(logCookies, "channel", PcChannel);
+
+        var header = new Dictionary<string, object?>
+        {
+            ["os"] = ClientLogOs,
+            ["appver"] = ClientLogAppVersion,
+            ["osver"] = ClientLogOsVersion,
+            ["channel"] = PcChannel,
+            ["__csrf"] = GetCsrfToken(logCookies),
+            ["requestId"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "_" +
+                Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()
+        };
+        foreach (var name in new[] { "MUSIC_U", "MUSIC_A", "NMTID", "deviceId" })
+        {
+            var value = CookieValue(logCookies, name);
+            if (value.Length > 0) header[name] = value;
+        }
+
+        var outgoing = Payload(payload);
+        outgoing["e_r"] = false;
+        outgoing["header"] = JsonSerializer.Serialize(header);
+        RequestPayloadObserver?.Invoke(apiPath, JsonSerializer.SerializeToElement(outgoing));
+        var encrypted = NeteaseCrypto.EncryptEApi(apiPath, JsonSerializer.Serialize(outgoing));
+        return await SendFormAsync((baseUrlOverride ?? ClientLogBaseUrl) + apiPath.Replace("/api/", "/eapi/"), encrypted,
+            ClientLogUserAgent, logCookies, ct, absorbCookies: false);
+    }
+
     private async Task<JsonDocument> SendFormAsync(string url, IEnumerable<KeyValuePair<string, string>> form,
         string userAgent, CookieContainer cookies, CancellationToken ct, params int[]? allowedCodes)
+        => await SendFormAsync(url, form, userAgent, cookies, ct, absorbCookies: true, allowedCodes);
+
+    private async Task<JsonDocument> SendFormAsync(string url, IEnumerable<KeyValuePair<string, string>> form,
+        string userAgent, CookieContainer cookies, CancellationToken ct, bool absorbCookies, params int[]? allowedCodes)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, url);
         request.Content = new FormUrlEncodedContent(form);
@@ -280,7 +336,8 @@ public partial class NeteaseApiClient : IDisposable
         if (cookieHeader.Length > 0) request.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
         using var response = await _http.SendAsync(request, ct);
         ct.ThrowIfCancellationRequested();
-        AbsorbResponseCookies(cookies, new Uri(url), response);
+        if (absorbCookies)
+            AbsorbResponseCookies(cookies, new Uri(url), response);
         response.EnsureSuccessStatusCode();
         var text = await response.Content.ReadAsStringAsync(ct);
         var document = JsonDocument.Parse(text);
@@ -288,7 +345,7 @@ public partial class NeteaseApiClient : IDisposable
         {
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) throw new JsonException("Expected an object response.");
-            if (root.TryGetProperty("cookie", out var cookie) && cookie.ValueKind == JsonValueKind.String)
+            if (absorbCookies && root.TryGetProperty("cookie", out var cookie) && cookie.ValueKind == JsonValueKind.String)
                 AbsorbCompactCookies(cookies, cookie.GetString() ?? string.Empty);
             var code = ReadInt(root, "code");
             if (allowedCodes != null && code is not (0 or 200 or 201) && !allowedCodes.Contains(code))
@@ -1127,6 +1184,48 @@ public partial class NeteaseApiClient : IDisposable
         return result.OrderByDescending(r => r.PlayCount).ToList();
     }
 
+    /// <summary>官方云端最近播放歌曲（即使关闭听歌排行隐私也可获取，需登录）。</summary>
+    public async Task<List<(TrackItem Track, long PlayTimeMs)>> GetRecentPlayedSongsAsync(int limit = 50, CancellationToken ct = default)
+    {
+        var result = new List<(TrackItem Track, long PlayTimeMs)>();
+        if (CurrentUser.UserId <= 0)
+            return result;
+
+        try
+        {
+            using var doc = await PostCheckedWeApiAsync("/weapi/record/recent/song", new
+            {
+                limit = Math.Clamp(limit, 1, 100)
+            }, ct);
+
+            if (doc.RootElement.TryGetProperty("data", out var data) &&
+                data.TryGetProperty("list", out var list) &&
+                list.ValueKind == JsonValueKind.Array)
+            {
+                int index = 0;
+                foreach (var el in list.EnumerateArray())
+                {
+                    long playTime = el.TryGetProperty("playTime", out var pt) && pt.ValueKind == JsonValueKind.Number
+                        ? pt.GetInt64()
+                        : 0;
+                    if (!el.TryGetProperty("data", out var song) || song.ValueKind != JsonValueKind.Object)
+                        continue;
+
+                    var track = ParseTrack(song, index++);
+                    if (track.Id <= 0)
+                        continue;
+
+                    result.Add((track, playTime));
+                }
+            }
+        }
+        catch (Exception error) when (CanIgnoreEndpointError(error, ct))
+        {
+        }
+
+        return result;
+    }
+
     public async Task<bool> ToggleLikeSongAsync(long songId, bool like, CancellationToken ct = default)
     {
         try
@@ -1788,7 +1887,8 @@ public partial class NeteaseApiClient : IDisposable
     }
 
     public readonly record struct SongUrlResolution(string? Url, string? Level, long Size,
-        SongUrlFailureReason FailureReason = SongUrlFailureReason.None);
+        SongUrlFailureReason FailureReason = SongUrlFailureReason.None,
+        double? ReplayGainDb = null, double? ReplayPeak = null);
 
     public async Task<(string? Url, string? Level, long Size)> GetSongUrlAsync(long songId, AudioQuality quality, CancellationToken ct = default)
     {
@@ -1836,7 +1936,7 @@ public partial class NeteaseApiClient : IDisposable
             if (forceRefresh) InvalidateSongUrlUnderLock(songId);
             cacheVersion = _urlCacheVersions.GetValueOrDefault(songId);
             if (_urlCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > DateTime.UtcNow)
-                return new(cached.Url, cached.Level, cached.Size);
+                return new(cached.Url, cached.Level, cached.Size, ReplayGainDb: cached.ReplayGainDb, ReplayPeak: cached.ReplayPeak);
         }
         SongUrlResolution result;
         try
@@ -1880,7 +1980,7 @@ public partial class NeteaseApiClient : IDisposable
             if (!string.IsNullOrEmpty(result.Url))
             {
                 if (_urlCache.Count > 30) _urlCache.Clear();
-                _urlCache[cacheKey] = (result.Url, result.Level, result.Size, DateTime.UtcNow.AddMinutes(12));
+                _urlCache[cacheKey] = (result.Url, result.Level, result.Size, result.ReplayGainDb, result.ReplayPeak, DateTime.UtcNow.AddMinutes(12));
             }
         }
         return result;
@@ -1918,7 +2018,7 @@ public partial class NeteaseApiClient : IDisposable
                     DiagnosticLogger.Warn("AudioUrl", $"Song locked/preview-only songId={songId} loggedIn={CurrentUser.IsLoggedIn}");
                     return new(null, null, 0, SongUrlFailureReason.VipRequired);
                 }
-                if (!string.IsNullOrEmpty(result.Url)) return new(result.Url, result.Level, result.Size);
+                if (!string.IsNullOrEmpty(result.Url)) return new(result.Url, result.Level, result.Size, ReplayGainDb: result.ReplayGainDb, ReplayPeak: result.ReplayPeak);
                 if (policyRejected) sawPolicyRejected = true;
                 else if (itemCode == 404 || itemCode == 0 || itemCode == 200) sawUnavailable = true;
             }
@@ -1946,7 +2046,7 @@ public partial class NeteaseApiClient : IDisposable
                     DiagnosticLogger.Warn("AudioUrl", $"Song locked/preview-only songId={songId} loggedIn={CurrentUser.IsLoggedIn}");
                     return new(null, null, 0, SongUrlFailureReason.VipRequired);
                 }
-                if (!string.IsNullOrEmpty(result.Url)) return new(result.Url, result.Level, result.Size);
+                if (!string.IsNullOrEmpty(result.Url)) return new(result.Url, result.Level, result.Size, ReplayGainDb: result.ReplayGainDb, ReplayPeak: result.ReplayPeak);
                 if (policyRejected) sawPolicyRejected = true;
                 else if (itemCode == 404 || itemCode == 0 || itemCode == 200) sawUnavailable = true;
             }
@@ -2029,7 +2129,7 @@ public partial class NeteaseApiClient : IDisposable
         }
     }
 
-    private static (string? Url, string? Level, long Size) ExtractSongUrl(JsonElement root, long songId,
+    private static (string? Url, string? Level, long Size, double? ReplayGainDb, double? ReplayPeak) ExtractSongUrl(JsonElement root, long songId,
         out bool locked, out int itemCode, out bool policyRejected)
     {
         locked = false;
@@ -2044,7 +2144,7 @@ public partial class NeteaseApiClient : IDisposable
                     !(trial.ValueKind == JsonValueKind.String && trial.GetString() is "" or "null"))
                 {
                     locked = true;
-                    return (null, null, 0);
+                    return (null, null, 0, null, null);
                 }
                 itemCode = ReadInt(item, "code");
                 if (itemCode != 0 && itemCode != 200)
@@ -2056,27 +2156,40 @@ public partial class NeteaseApiClient : IDisposable
                 var url = item.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
                 var level = item.TryGetProperty("level", out var l) && l.ValueKind == JsonValueKind.String ? l.GetString() : null;
                 var size = CloudNumber(item, "size") ?? 0;
+                double? gainDb = null;
+                double? peak = null;
+                if (item.TryGetProperty("peak", out var pkEl) && pkEl.ValueKind == JsonValueKind.Number && pkEl.TryGetDouble(out var pkVal) &&
+                    double.IsFinite(pkVal) && pkVal > 0.01 && pkVal <= 4.0)
+                {
+                    peak = pkVal;
+                }
+                if (item.TryGetProperty("gain", out var gnEl) && gnEl.ValueKind == JsonValueKind.Number && gnEl.TryGetDouble(out var gnVal) &&
+                    double.IsFinite(gnVal) && gnVal is >= -24.0 and <= 18.0 && (Math.Abs(gnVal) > 1e-6 || peak.HasValue))
+                {
+                    gainDb = gnVal;
+                }
                 if (string.IsNullOrWhiteSpace(level) && bitrate > 0)
                     level = bitrate >= 900000 ? "lossless" : bitrate >= 256000 ? "exhigh" : bitrate >= 160000 ? "higher" : "standard";
                 if (!string.IsNullOrWhiteSpace(url))
                 {
                     if (NeteaseAudioUrlPolicy.TryGetTrustedUri(url, out var uri))
-                        return (uri.AbsoluteUri, level, size);
+                        return (uri.AbsoluteUri, level, size, gainDb, peak);
                     policyRejected = true;
                 }
             }
         }
-        return (null, null, 0);
+        return (null, null, 0, null, null);
     }
 
     /// <summary>
-    /// 上报开播事件（action=startplay），与播完/切歌时的 play 日志组成完整的官方 PC 客户端收听生命周期。
+    /// 上报开播事件（action=startplay），走独立的 os=osx clientlog EAPI 通道，避免影响主会话 os=pc。
     /// </summary>
     public async Task<bool> ReportStartPlayAsync(long songId, long sourceId, CancellationToken ct = default)
     {
         if (!CurrentUser.IsLoggedIn || songId <= 0)
             return false;
 
+        string effectiveSourceId = sourceId > 0 ? sourceId.ToString() : songId.ToString();
         try
         {
             var logs = new[]
@@ -2087,26 +2200,31 @@ public partial class NeteaseApiClient : IDisposable
                     json = new
                     {
                         id = songId,
-                        sourceId = sourceId > 0 ? sourceId.ToString() : "",
                         type = "song",
                         source = sourceId > 0 ? "list" : "song",
-                        mainsite = 1,
-                        content = ""
+                        sourceId = effectiveSourceId,
+                        mainsite = "1",
+                        mainsiteWeb = "1",
+                        content = sourceId > 0 ? $"id={sourceId}" : ""
                     }
                 }
             };
             var logsJson = JsonSerializer.Serialize(logs);
-            using var doc = await PostEApiAsync("/api/feedback/weblog", new { logs = logsJson }, ct, baseUrlOverride: ClientLogBaseUrl);
-            return doc.RootElement.TryGetProperty("code", out var c) && c.GetInt32() == 200;
+            using var doc = await PostClientLogEApiAsync("/api/feedback/weblog", new { logs = logsJson }, ct);
+            int code = ReadInt(doc.RootElement, "code");
+            bool ok = code == 200;
+            DiagnosticLogger.Info("Scrobble", $"startplay songId={songId} sourceId={effectiveSourceId} ok={ok} code={code}");
+            return ok;
         }
         catch (Exception error) when (CanIgnoreEndpointError(error, ct))
         {
+            DiagnosticLogger.Warn("Scrobble", $"startplay failed songId={songId} error={error.GetType().Name}");
             return false;
         }
     }
 
     /// <summary>
-    /// 上报真实收听时长与播放结束事件：优先走官方 PC 客户端 clientlog EAPI 通道，失败自动回退 interfacepc EAPI 与 weapi。
+    /// 上报真实收听时长与播放结束事件：走独立的 os=osx clientlog EAPI 通道，失败回退一次 interfacepc 同格式 EAPI。
     /// </summary>
     public async Task<bool> ScrobbleTrackAsync(long songId, long sourceId, int playedSeconds, string endReason = "playend", int durationSeconds = 0, CancellationToken ct = default)
     {
@@ -2116,6 +2234,8 @@ public partial class NeteaseApiClient : IDisposable
         int clampedSeconds = durationSeconds > 0
             ? Math.Clamp(playedSeconds, 10, durationSeconds)
             : playedSeconds;
+        string effectiveSourceId = sourceId > 0 ? sourceId.ToString() : songId.ToString();
+        string resolvedEnd = string.IsNullOrWhiteSpace(endReason) ? "playend" : endReason;
 
         var logs = new[]
         {
@@ -2124,49 +2244,78 @@ public partial class NeteaseApiClient : IDisposable
                 action = "play",
                 json = new
                 {
-                    download = 0,
-                    end = string.IsNullOrWhiteSpace(endReason) ? "playend" : endReason,
-                    id = songId,
-                    sourceId = sourceId > 0 ? sourceId.ToString() : "",
-                    time = clampedSeconds,
                     type = "song",
                     wifi = 0,
+                    download = 0,
+                    id = songId,
+                    time = clampedSeconds,
+                    end = resolvedEnd,
                     source = sourceId > 0 ? "list" : "song",
-                    mainsite = 1,
-                    content = ""
+                    sourceId = effectiveSourceId,
+                    mainsite = "1",
+                    mainsiteWeb = "1",
+                    content = sourceId > 0 ? $"id={sourceId}" : ""
                 }
             }
         };
         var logsJson = JsonSerializer.Serialize(logs);
 
-        // 1. 首选官方 PC 客户端专用日志通道：https://clientlog.music.163.com/eapi/feedback/weblog
+        // 1. 首选独立 os=osx clientlog EAPI 通道：https://clientlog.music.163.com/eapi/feedback/weblog
         try
         {
-            using var doc = await PostEApiAsync("/api/feedback/weblog", new { logs = logsJson }, ct, baseUrlOverride: ClientLogBaseUrl);
-            if (doc.RootElement.TryGetProperty("code", out var c) && c.GetInt32() == 200)
+            using var doc = await PostClientLogEApiAsync("/api/feedback/weblog", new { logs = logsJson }, ct);
+            int code = ReadInt(doc.RootElement, "code");
+            if (code == 200)
+            {
+                DiagnosticLogger.Info("Scrobble", $"play songId={songId} time={clampedSeconds}s end={resolvedEnd} via=clientlog ok=true");
                 return true;
-        }
-        catch (Exception error) when (CanIgnoreEndpointError(error, ct)) { }
-
-        // 2. 回退 interfacepc EAPI 通道
-        try
-        {
-            using var doc = await PostEApiAsync("/api/feedback/weblog", new { logs = logsJson }, ct);
-            if (doc.RootElement.TryGetProperty("code", out var c) && c.GetInt32() == 200)
-                return true;
-        }
-        catch (Exception error) when (CanIgnoreEndpointError(error, ct)) { }
-
-        // 3. 最后兜底旧版 weapi 通道
-        try
-        {
-            using var doc = await PostCheckedWeApiAsync("/weapi/feedback/weblog", new { logs = logsJson }, ct);
-            return doc.RootElement.TryGetProperty("code", out var c) && c.GetInt32() == 200;
+            }
+            DiagnosticLogger.Warn("Scrobble", $"play clientlog non-200 songId={songId} code={code}; retrying interfacepc");
         }
         catch (Exception error) when (CanIgnoreEndpointError(error, ct))
         {
+            DiagnosticLogger.Warn("Scrobble", $"play clientlog failed songId={songId} error={error.GetType().Name}; retrying interfacepc");
+        }
+
+        // 2. 回退一次 interfacepc 同格式 os=osx EAPI（不再降级到已被静默丢弃的 weapi）
+        try
+        {
+            using var doc = await PostClientLogEApiAsync("/api/feedback/weblog", new { logs = logsJson }, ct, baseUrlOverride: EapiBaseUrl);
+            int code = ReadInt(doc.RootElement, "code");
+            bool ok = code == 200;
+            DiagnosticLogger.Info("Scrobble", $"play songId={songId} time={clampedSeconds}s end={resolvedEnd} via=interfacepc ok={ok} code={code}");
+            return ok;
+        }
+        catch (Exception error) when (CanIgnoreEndpointError(error, ct))
+        {
+            DiagnosticLogger.Warn("Scrobble", $"play interfacepc fallback failed songId={songId} error={error.GetType().Name}");
             return false;
         }
+    }
+
+    /// <summary>只读查询网易云官方「最近播放」曲目 ID 列表，供验收核对听歌记录是否真实落账。</summary>
+    public async Task<List<long>> GetRecentPlayedSongIdsAsync(int limit = 10, CancellationToken ct = default)
+    {
+        var ids = new List<long>();
+        if (!CurrentUser.IsLoggedIn) return ids;
+        try
+        {
+            using var doc = await PostCheckedWeApiAsync("/weapi/play-record/song/list", new { limit = Math.Clamp(limit, 1, 100) }, ct);
+            if (doc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object &&
+                data.TryGetProperty("list", out var list) && list.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in list.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    long id = ReadLong(item, "resourceId");
+                    if (id <= 0 && item.TryGetProperty("data", out var inner) && inner.ValueKind == JsonValueKind.Object)
+                        id = ReadLong(inner, "id");
+                    if (id > 0) ids.Add(id);
+                }
+            }
+        }
+        catch (Exception error) when (CanIgnoreEndpointError(error, ct)) { }
+        return ids;
     }
 
     public async Task<List<LyricLine>> GetLyricsAsync(long songId, CancellationToken ct = default)

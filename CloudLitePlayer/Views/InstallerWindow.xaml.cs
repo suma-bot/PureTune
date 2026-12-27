@@ -9,6 +9,7 @@ namespace CloudLitePlayer.Views;
 
 public partial class InstallerWindow : Window
 {
+    internal const string AppUserModelId = "i-han9.PureTune";
     private const string RegistryKeyPath = @"Software\PureTune";
     private const string RegistryDirValue = "InstallDir";
 
@@ -210,55 +211,186 @@ public partial class InstallerWindow : Window
     [DllImport("shell32.dll")]
     private static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
-    // 控制中心从开始菜单解析未打包应用的名称和图标。便携版换目录后同步旧入口。
+    [DllImport("ole32.dll")]
+    private static extern int PropVariantClear(ref PropVariant pvar);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PropertyKey
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PropVariant
+    {
+        public ushort vt;
+        public ushort wReserved1;
+        public ushort wReserved2;
+        public ushort wReserved3;
+        public IntPtr ptr;
+        public IntPtr ptr2;
+    }
+
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    private class ShellLinkCoClass { }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
+    private interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszFile, int cchMaxPath, IntPtr pfd, uint fFlags);
+        void GetIDList(out IntPtr ppidl);
+        void SetIDList(IntPtr pidl);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszName, int cchMaxName);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszDir, int cchMaxPath);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszArgs, int cchMaxPath);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+        void GetHotkey(out short pwHotkey);
+        void SetHotkey(short wHotkey);
+        void GetShowCmd(out int piShowCmd);
+        void SetShowCmd(int iShowCmd);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszIconPath, int cchIconPath, out int piIcon);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+        void Resolve(IntPtr hwnd, uint fFlags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("0000010b-0000-0000-C000-000000000046")]
+    private interface IPersistFile
+    {
+        void GetClassID(out Guid pClassID);
+        [PreserveSig] int IsDirty();
+        void Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
+        void Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, [MarshalAs(UnmanagedType.Bool)] bool fRemember);
+        void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
+        void GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+    private interface IPropertyStore
+    {
+        void GetCount(out uint cProps);
+        void GetAt(uint iProp, out PropertyKey pkey);
+        void GetValue(ref PropertyKey key, out PropVariant pv);
+        void SetValue(ref PropertyKey key, ref PropVariant pv);
+        void Commit();
+    }
+
+    private static readonly PropertyKey PkeyAppUserModelId = new()
+    {
+        fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),
+        pid = 5
+    };
+
+    // 控制中心从开始菜单快捷方式及其 AppUserModel.ID 解析未打包应用的名称与图标。
     internal static void EnsurePlayerShortcut()
     {
         var exe = Environment.ProcessPath;
-        if (!string.Equals(Path.GetFileName(exe), "PureTune.exe", StringComparison.OrdinalIgnoreCase)
-            || string.IsNullOrEmpty(exe) || !AppContext.BaseDirectory.Equals(
-                Path.GetDirectoryName(exe) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return;
+        if (string.IsNullOrEmpty(exe) || !File.Exists(exe)
+            || !string.Equals(Path.GetFileName(exe), "PureTune.exe", StringComparison.OrdinalIgnoreCase))
+            return;
         var programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
         if (string.IsNullOrWhiteSpace(programs)) return;
         var link = Path.Combine(programs, "PureTune.lnk");
-        CreateShortcut(link, exe, Path.GetDirectoryName(exe)!, "PureTune 轻量原生桌面音乐播放器", syncPlayer: true);
+        bool updated = CreateShortcut(link, exe, Path.GetDirectoryName(exe)!, "PureTune 轻量原生桌面音乐播放器", syncPlayer: true);
+        if (updated)
+        {
+            try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
+            CloudLitePlayer.Services.DiagnosticLogger.Info("SMTC", $"Updated Start Menu shortcut for Control Center identity: {exe}");
+        }
     }
 
-    private static void CreateShortcut(string shortcutPath, string targetPath, string workingDir, string description, bool syncPlayer = false)
+    private static bool CreateShortcut(string shortcutPath, string targetPath, string workingDir, string description, bool syncPlayer = false)
     {
-        object? shell = null;
-        object? link = null;
+        bool exists = File.Exists(shortcutPath);
+        if (syncPlayer && exists)
+        {
+            IShellLinkW? probeLink = null;
+            try
+            {
+                probeLink = (IShellLinkW)new ShellLinkCoClass();
+                ((IPersistFile)probeLink).Load(shortcutPath, 0);
+                var pathBuf = new System.Text.StringBuilder(1024);
+                probeLink.GetPath(pathBuf, pathBuf.Capacity, IntPtr.Zero, 0);
+                string currentTarget = pathBuf.ToString();
+
+                var iconBuf = new System.Text.StringBuilder(1024);
+                probeLink.GetIconLocation(iconBuf, iconBuf.Capacity, out int currentIconIdx);
+                string currentIcon = iconBuf.ToString();
+
+                string currentAumid = string.Empty;
+                var probeStore = (IPropertyStore)probeLink;
+                var key = PkeyAppUserModelId;
+                probeStore.GetValue(ref key, out var existingPv);
+                try
+                {
+                    if (existingPv.vt == 31 && existingPv.ptr != IntPtr.Zero)
+                        currentAumid = Marshal.PtrToStringUni(existingPv.ptr) ?? string.Empty;
+                }
+                finally { PropVariantClear(ref existingPv); }
+
+                // 同名但指向其他程序的用户快捷方式保持原样。
+                if (!string.IsNullOrEmpty(currentTarget)
+                    && !string.Equals(Path.GetFileName(currentTarget), "PureTune.exe", StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                if (string.Equals(currentTarget, targetPath, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(currentIcon, targetPath, StringComparison.OrdinalIgnoreCase)
+                    && currentIconIdx == 0
+                    && string.Equals(currentAumid, AppUserModelId, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            catch { }
+            finally
+            {
+                if (probeLink != null && Marshal.IsComObject(probeLink))
+                    Marshal.FinalReleaseComObject(probeLink);
+            }
+        }
+
+        IShellLinkW? shellLink = null;
         try
         {
-            bool exists = File.Exists(shortcutPath);
-            var shellType = Type.GetTypeFromProgID("WScript.Shell");
-            if (shellType == null) return;
-            shell = Activator.CreateInstance(shellType);
-            if (shell == null) return;
-            if (exists && !syncPlayer)
+            if (exists)
             {
                 try { File.SetAttributes(shortcutPath, FileAttributes.Normal); } catch { }
-                try { File.Delete(shortcutPath); } catch { }
             }
-            link = ((dynamic)shell).CreateShortcut(shortcutPath);
-            dynamic shortcut = link;
-            if (syncPlayer && exists)
+
+            shellLink = (IShellLinkW)new ShellLinkCoClass();
+            shellLink.SetPath(targetPath);
+            shellLink.SetWorkingDirectory(workingDir);
+            shellLink.SetDescription(description);
+            shellLink.SetIconLocation(targetPath, 0);
+
+            var propStore = (IPropertyStore)shellLink;
+            var pv = new PropVariant
             {
-                string current = shortcut.TargetPath;
-                if (string.Equals(current, targetPath, StringComparison.OrdinalIgnoreCase)) return;
-                // 同名但指向其他程序的用户快捷方式保持原样。
-                if (!string.Equals(Path.GetFileName(current), "PureTune.exe", StringComparison.OrdinalIgnoreCase)) return;
+                vt = 31, // VT_LPWSTR
+                ptr = Marshal.StringToCoTaskMemUni(AppUserModelId)
+            };
+            try
+            {
+                var key = PkeyAppUserModelId;
+                propStore.SetValue(ref key, ref pv);
+                propStore.Commit();
             }
-            shortcut.TargetPath = targetPath;
-            shortcut.WorkingDirectory = workingDir;
-            if (!syncPlayer || !exists) shortcut.Description = description;
-            shortcut.IconLocation = $"{targetPath},0";
-            shortcut.Save();
+            finally { PropVariantClear(ref pv); }
+
+            ((IPersistFile)shellLink).Save(shortcutPath, true);
+            return true;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            CloudLitePlayer.Services.DiagnosticLogger.Warn("SMTC", $"Shortcut sync failed: {ex.Message}");
+            return false;
+        }
         finally
         {
-            if (link != null && Marshal.IsComObject(link)) Marshal.FinalReleaseComObject(link);
-            if (shell != null && Marshal.IsComObject(shell)) Marshal.FinalReleaseComObject(shell);
+            if (shellLink != null && Marshal.IsComObject(shellLink))
+                Marshal.FinalReleaseComObject(shellLink);
         }
     }
 

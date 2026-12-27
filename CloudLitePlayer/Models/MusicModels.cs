@@ -407,6 +407,7 @@ public class LyricLine : INotifyPropertyChanged
 {
     public TimeSpan Time { get; set; }
     public TimeSpan Duration { get; set; }
+    public bool HasTimedWords { get; init; }
     public List<LyricWord> Words { get; set; } = [];
     public string Text { get; set; } = string.Empty;
     public string Translation { get; set; } = string.Empty;

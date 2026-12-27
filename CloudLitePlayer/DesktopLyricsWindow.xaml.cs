@@ -10,6 +10,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using CloudLitePlayer.Models;
 using CloudLitePlayer.Services;
+using Microsoft.Win32;
 
 namespace CloudLitePlayer;
 
@@ -18,8 +19,26 @@ public partial class DesktopLyricsWindow : Window
     public sealed class DesktopLyricItem : INotifyPropertyChanged
     {
         public string Text { get; init; } = string.Empty;
+        public string Romaji { get; init; } = string.Empty;
         public string Translation { get; init; } = string.Empty;
+        public bool HasRomaji => !string.IsNullOrWhiteSpace(Romaji);
         public bool HasTranslation => !string.IsNullOrWhiteSpace(Translation);
+
+        private bool _showRomaji;
+        public bool ShowRomaji
+        {
+            get => _showRomaji;
+            set
+            {
+                if (_showRomaji != value)
+                {
+                    _showRomaji = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(ShouldShowRomaji));
+                }
+            }
+        }
+        public bool ShouldShowRomaji => HasRomaji && ShowRomaji;
 
         private bool _showTranslation = true;
         public bool ShowTranslation
@@ -62,13 +81,15 @@ public partial class DesktopLyricsWindow : Window
                     _mainFontSize = value;
                     OnPropertyChanged();
                     OnPropertyChanged(nameof(MainLineHeight));
+                    OnPropertyChanged(nameof(RomajiFontSize));
                     OnPropertyChanged(nameof(TransFontSize));
                 }
             }
         }
 
         public double MainLineHeight => Math.Round(_mainFontSize * 1.32);
-        public double TransFontSize => Math.Max(11.0, Math.Round(_mainFontSize * 0.64));
+        public double RomajiFontSize => Math.Max(13.0, Math.Round(_mainFontSize * 0.68));
+        public double TransFontSize => Math.Max(14.0, Math.Round(_mainFontSize * 0.74));
 
         public event PropertyChangedEventHandler? PropertyChanged;
         private void OnPropertyChanged([CallerMemberName] string? name = null)
@@ -113,13 +134,30 @@ public partial class DesktopLyricsWindow : Window
     }
 
     private const int GWL_EXSTYLE = -20;
-    private const int WS_EX_TRANSPARENT = 0x00000020;
-    private const int WS_EX_TOOLWINDOW = 0x00000080;
-    private const int SWP_NOMOVE = 0x0002;
-    private const int SWP_NOSIZE = 0x0001;
-    private const int SWP_NOACTIVATE = 0x0010;
+    private const long WS_EX_TOPMOST = 0x00000008L;
+    private const long WS_EX_TRANSPARENT = 0x00000020L;
+    private const long WS_EX_TOOLWINDOW = 0x00000080L;
+    private const long WS_EX_NOACTIVATE = 0x08000000L;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOREDRAW = 0x0008;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_NOOWNERZORDER = 0x0200;
+    private const uint GW_HWNDPREV = 3;
+    private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
+    private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    private const uint EVENT_SYSTEM_SWITCHEND = 0x0015;
+    private const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
+    private const int DWMWA_CLOAKED = 14;
     private static readonly IntPtr HWND_TOPMOST = new(-1);
     private static readonly IntPtr HWND_NOTOPMOST = new(-2);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+
+    private delegate void WinEventDelegate(
+        IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
@@ -129,6 +167,29 @@ public partial class DesktopLyricsWindow : Window
 
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
     private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetWinEventHook(
+        uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc,
+        uint idProcess, uint idThread, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("shell32.dll")]
+    private static extern int SHQueryUserNotificationState(out int pquns);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
     private bool _isImmersiveMode = true;
     private double _classicFontSize = 26.0;
@@ -141,11 +202,14 @@ public partial class DesktopLyricsWindow : Window
 
     private bool _showTranslation = true;
     private bool _hasTranslationInTrack;
+    private bool _showRomaji;
+    private bool _hasRomajiInTrack;
     private bool _isClickThrough;
     private bool _isTopmost = true;
     private bool _isDraggingControl;
     private bool _suppressSliderCallback;
     private string _lastMainText = string.Empty;
+    private string _lastRomajiText = string.Empty;
     private string _lastTransText = string.Empty;
     private string _fallbackTitle = "PureTune";
     private string _fallbackArtist = string.Empty;
@@ -159,31 +223,231 @@ public partial class DesktopLyricsWindow : Window
     private long _lastScrollTick;
     private bool _playing;
     private DateTime _manualScrollUntil = DateTime.MinValue;
+    private readonly WinEventDelegate _winEventProc;
+    private IntPtr _foregroundHook;
+    private IntPtr _switchEndHook;
+    private readonly DispatcherTimer _topmostReassertTimer;
+    private readonly DispatcherTimer _displayRecoverTimer;
+    private bool _displaySubscribed;
+    private bool _closed;
 
     public event Action? PrevRequested;
     public event Action? PlayPauseRequested;
     public event Action? NextRequested;
     public event Action? TranslateToggleRequested;
+    public event Action? RomajiToggleRequested;
     public event Action? ClickThroughRequested;
     public event Action? TopmostToggleRequested;
     public event Action? RestoreMainRequested;
     public event Action? HideRequested;
+    public event Action? DisplayRecovered;
     public event Action<DesktopLyricsConfig>? ConfigChanged;
 
     public DesktopLyricsWindow()
     {
         InitializeComponent();
         _ = new LyricViewport(ImmersiveScrollViewer, ImmersiveLyricsItemsControl, 64);
+        // 强引用委托字段，避免原生 SetWinEventHook 回调期间被 GC 回收
+        _winEventProc = OnSystemWinEvent;
+
+        _topmostReassertTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(90)
+        };
+        _topmostReassertTimer.Tick += (_, _) =>
+        {
+            _topmostReassertTimer.Stop();
+            ReassertTopmostIfNeeded();
+        };
+
+        _displayRecoverTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(180)
+        };
+        _displayRecoverTimer.Tick += (_, _) =>
+        {
+            _displayRecoverTimer.Stop();
+            RecoverAfterDisplayChange();
+        };
+
+
+
         SourceInitialized += (_, _) =>
         {
             ApplyWin32ExStyles();
             EnsureTopmostNoActivate();
+            UpdateTopmostHooks();
         };
         IsVisibleChanged += (_, _) =>
         {
-            if (!IsVisible) ReleaseHiddenLyrics();
+            if (IsVisible && !_closed)
+            {
+                if (!_displaySubscribed)
+                {
+                    SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+                    _displaySubscribed = true;
+                    _displayRecoverTimer.Start();
+                }
+                UpdateTopmostHooks();
+            }
+            else
+            {
+                UninstallTopmostHooks();
+                UnsubscribeDisplay();
+                _topmostReassertTimer.Stop();
+                ReleaseHiddenLyrics();
+            }
         };
-        Closed += (_, _) => ReleaseHiddenLyrics();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            UninstallTopmostHooks();
+            _topmostReassertTimer.Stop();
+            UnsubscribeDisplay();
+            ReleaseHiddenLyrics();
+        };
+    }
+
+    private void OnSystemWinEvent(
+        IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
+    {
+        if (_closed || !IsVisible || !_isTopmost) return;
+        if (eventType is EVENT_SYSTEM_FOREGROUND or EVENT_SYSTEM_SWITCHEND)
+        {
+            _topmostReassertTimer.Stop();
+            _topmostReassertTimer.Start();
+        }
+    }
+
+    private void UpdateTopmostHooks()
+    {
+        if (_closed || !IsVisible || !_isTopmost)
+        {
+            UninstallTopmostHooks();
+            return;
+        }
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        const uint flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        if (_foregroundHook == IntPtr.Zero)
+            _foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _winEventProc, 0, 0, flags);
+        if (_switchEndHook == IntPtr.Zero)
+            _switchEndHook = SetWinEventHook(EVENT_SYSTEM_SWITCHEND, EVENT_SYSTEM_SWITCHEND, IntPtr.Zero, _winEventProc, 0, 0, flags);
+    }
+
+    private void UninstallTopmostHooks()
+    {
+        if (_foregroundHook != IntPtr.Zero)
+        {
+            try { UnhookWinEvent(_foregroundHook); } catch { }
+            _foregroundHook = IntPtr.Zero;
+        }
+        if (_switchEndHook != IntPtr.Zero)
+        {
+            try { UnhookWinEvent(_switchEndHook); } catch { }
+            _switchEndHook = IntPtr.Zero;
+        }
+    }
+
+    private static bool IsExclusiveD3DFullscreen()
+    {
+        try { return SHQueryUserNotificationState(out int quns) == 0 && quns == QUNS_RUNNING_D3D_FULL_SCREEN; }
+        catch { return false; }
+    }
+
+    private static bool IsWindowObscuring(IntPtr hwnd, in RECT targetRect)
+    {
+        try
+        {
+            int hops = 0;
+            IntPtr prev = GetWindow(hwnd, GW_HWNDPREV);
+            while (prev != IntPtr.Zero && hops++ < 64)
+            {
+                if (IsWindowVisible(prev) && GetWindowRect(prev, out var r))
+                {
+                    int w = r.Right - r.Left;
+                    int h = r.Bottom - r.Top;
+                    if (w > 1 && h > 1)
+                    {
+                        bool overlaps = r.Left < targetRect.Right && r.Right > targetRect.Left &&
+                                        r.Top < targetRect.Bottom && r.Bottom > targetRect.Top;
+                        if (overlaps)
+                        {
+                            bool cloaked = DwmGetWindowAttribute(prev, DWMWA_CLOAKED, out int cloakVal, sizeof(int)) == 0 && cloakVal != 0;
+                            if (!cloaked) return true;
+                        }
+                    }
+                }
+                prev = GetWindow(prev, GW_HWNDPREV);
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private void ReassertTopmostIfNeeded()
+    {
+        if (_closed || !IsVisible || !_isTopmost) return;
+        if (IsExclusiveD3DFullscreen()) return;
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        long exStyle = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+        bool lostTopmost = (exStyle & WS_EX_TOPMOST) == 0;
+        bool obscured = !lostTopmost && GetWindowRect(hwnd, out var rect) && IsWindowObscuring(hwnd, in rect);
+        if (!lostTopmost && !obscured) return;
+
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOREDRAW);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+
+    private void UnsubscribeDisplay()
+    {
+        _displayRecoverTimer.Stop();
+        if (!_displaySubscribed) return;
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        _displaySubscribed = false;
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (_closed) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_closed || !_displaySubscribed || !IsVisible) return;
+            _displayRecoverTimer.Stop();
+            _displayRecoverTimer.Start();
+        });
+    }
+
+    private void RecoverAfterDisplayChange()
+    {
+        if (_closed) return;
+
+        double vsLeft = SystemParameters.VirtualScreenLeft;
+        double vsTop = SystemParameters.VirtualScreenTop;
+        double vsRight = vsLeft + SystemParameters.VirtualScreenWidth;
+        double vsBottom = vsTop + SystemParameters.VirtualScreenHeight;
+
+        double clampedLeft = Math.Clamp(Left, vsLeft - Width + 100.0, vsRight - 100.0);
+        double clampedTop = Math.Clamp(Top, vsTop, Math.Max(vsTop, vsBottom - 60.0));
+        bool moved = Math.Abs(clampedLeft - Left) > 0.5 || Math.Abs(clampedTop - Top) > 0.5;
+        if (moved)
+        {
+            Left = clampedLeft;
+            Top = clampedTop;
+            EmitConfigChanged();
+        }
+
+        if (IsVisible)
+        {
+            EnsureTopmostNoActivate(forceReassert: true);
+            if (_isImmersiveMode && _activeIndex >= 0 && _activeIndex < _items.Count)
+                ScrollImmersiveToCenter(_activeIndex, immediate: true);
+        }
+        DisplayRecovered?.Invoke();
     }
 
     public void ApplySavedConfig(
@@ -262,7 +526,7 @@ public partial class DesktopLyricsWindow : Window
             return;
 
         long exStyle = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
-        exStyle |= WS_EX_TOOLWINDOW;
+        exStyle |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         if (_isClickThrough)
             exStyle |= WS_EX_TRANSPARENT;
         else
@@ -276,7 +540,8 @@ public partial class DesktopLyricsWindow : Window
         Topmost = enabled;
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != IntPtr.Zero)
-            SetWindowPos(hwnd, enabled ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetWindowPos(hwnd, enabled ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        UpdateTopmostHooks();
 
         if (TopmostToggleBtn != null && TopmostToggleBtnText != null)
         {
@@ -299,12 +564,28 @@ public partial class DesktopLyricsWindow : Window
         }
     }
 
-    public void EnsureTopmostNoActivate()
+    public void EnsureTopmostNoActivate(bool forceReassert = false)
     {
         Topmost = _isTopmost;
         var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd != IntPtr.Zero)
-            SetWindowPos(hwnd, _isTopmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (hwnd == IntPtr.Zero) return;
+
+        if (!_isTopmost)
+        {
+            SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            return;
+        }
+        if (IsExclusiveD3DFullscreen()) return;
+
+        if (forceReassert)
+        {
+            SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOREDRAW);
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        }
+        else
+        {
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        }
     }
 
     private void ReleaseHiddenLyrics()
@@ -333,22 +614,25 @@ public partial class DesktopLyricsWindow : Window
         }
     }
 
-    public void SetTrackFallback(TrackItem? track, bool hasTranslation)
+    public void SetTrackFallback(TrackItem? track, bool hasTranslation, bool hasRomaji = false)
     {
         _hasTranslationInTrack = hasTranslation;
+        _hasRomajiInTrack = hasRomaji;
         _fallbackTitle = track != null && !string.IsNullOrWhiteSpace(track.Name) ? track.Name : "PureTune";
         _fallbackArtist = track?.Artists ?? string.Empty;
         ImmersiveFallbackTitle.Text = _fallbackTitle;
         ImmersiveFallbackSub.Text = _fallbackArtist;
         UpdateTranslateButtonVisual();
+        UpdateRomajiButtonVisual();
 
         if (string.IsNullOrEmpty(_lastMainText))
-            SetClassicDisplayText(_fallbackTitle, _fallbackArtist, animate: false);
+            SetClassicDisplayText(_fallbackTitle, string.Empty, _fallbackArtist, animate: false);
     }
 
     public void SetLyricsList(IReadOnlyList<LyricLine> lines, TrackItem? track)
     {
         _hasTranslationInTrack = lines.Any(l => l.HasTranslation);
+        _hasRomajiInTrack = lines.Any(l => l.HasRomaji);
         _fallbackTitle = track != null && !string.IsNullOrWhiteSpace(track.Name) ? track.Name : "PureTune";
         _fallbackArtist = track?.Artists ?? string.Empty;
         ImmersiveFallbackTitle.Text = _fallbackTitle;
@@ -363,7 +647,9 @@ public partial class DesktopLyricsWindow : Window
             built.Add(new DesktopLyricItem
             {
                 Text = l.Text,
+                Romaji = l.Romaji,
                 Translation = l.Translation,
+                ShowRomaji = _showRomaji,
                 ShowTranslation = _showTranslation,
                 MainFontSize = _immersiveFontSize,
                 LineOpacity = 0.24
@@ -383,10 +669,11 @@ public partial class DesktopLyricsWindow : Window
         }
         else
         {
-            SetClassicDisplayText(_fallbackTitle, _fallbackArtist, animate: false);
+            SetClassicDisplayText(_fallbackTitle, string.Empty, _fallbackArtist, animate: false);
         }
 
         UpdateTranslateButtonVisual();
+        UpdateRomajiButtonVisual();
     }
 
     public void SetTranslationState(bool showTranslation, bool hasTranslationInTrack)
@@ -404,18 +691,34 @@ public partial class DesktopLyricsWindow : Window
         }
     }
 
+    public void SetRomajiState(bool showRomaji, bool hasRomajiInTrack)
+    {
+        _showRomaji = showRomaji;
+        _hasRomajiInTrack = hasRomajiInTrack;
+        foreach (var item in _items)
+            item.ShowRomaji = showRomaji;
+        UpdateRomajiButtonVisual();
+
+        if (_isImmersiveMode && _activeIndex >= 0 && _activeIndex < _items.Count)
+        {
+            int idx = _activeIndex;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => ScrollImmersiveToCenter(idx, immediate: false));
+        }
+    }
+
     public void UpdateActiveLine(int index, LyricLine? line)
     {
         // 1) 更新传统单行模式文本
         if (line == null || string.IsNullOrWhiteSpace(line.Text))
         {
-            SetClassicDisplayText(_fallbackTitle, _fallbackArtist, animate: false);
+            SetClassicDisplayText(_fallbackTitle, string.Empty, _fallbackArtist, animate: false);
         }
         else
         {
             var main = line.Text.Trim();
+            var romaji = (_showRomaji && line.HasRomaji) ? line.Romaji.Trim() : string.Empty;
             var trans = (_showTranslation && line.HasTranslation) ? line.Translation.Trim() : string.Empty;
-            SetClassicDisplayText(main, trans, animate: !_isImmersiveMode);
+            SetClassicDisplayText(main, romaji, trans, animate: !_isImmersiveMode);
         }
 
         // 2) 更新歌词页多行滚动模式高亮与平滑居中
@@ -533,17 +836,30 @@ public partial class DesktopLyricsWindow : Window
         }
     }
 
-    private void SetClassicDisplayText(string main, string trans, bool animate)
+    private void SetClassicDisplayText(string main, string romaji, string trans, bool animate)
     {
         bool changed = !string.Equals(main, _lastMainText, StringComparison.Ordinal) ||
+                       !string.Equals(romaji, _lastRomajiText, StringComparison.Ordinal) ||
                        !string.Equals(trans, _lastTransText, StringComparison.Ordinal);
         if (!changed)
             return;
 
         _lastMainText = main;
+        _lastRomajiText = romaji;
         _lastTransText = trans;
 
         MainLyricText.Text = main;
+        if (string.IsNullOrEmpty(romaji))
+        {
+            RomajiLyricText.Text = string.Empty;
+            RomajiLyricText.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            RomajiLyricText.Text = romaji;
+            RomajiLyricText.Visibility = Visibility.Visible;
+        }
+
         if (string.IsNullOrEmpty(trans))
         {
             TransLyricText.Text = string.Empty;
@@ -621,7 +937,8 @@ public partial class DesktopLyricsWindow : Window
         FontSizeLabel.Text = ((int)Math.Round(activeSize)).ToString();
 
         MainLyricText.FontSize = _classicFontSize;
-        TransLyricText.FontSize = Math.Max(12.0, Math.Round(_classicFontSize * 0.62));
+        RomajiLyricText.FontSize = Math.Max(13.0, Math.Round(_classicFontSize * 0.64));
+        TransLyricText.FontSize = Math.Max(14.0, Math.Round(_classicFontSize * 0.70));
 
         ImmersiveFallbackTitle.FontSize = _immersiveFontSize;
         ImmersiveFallbackSub.FontSize = Math.Max(12.0, Math.Round(_immersiveFontSize * 0.64));
@@ -657,6 +974,29 @@ public partial class DesktopLyricsWindow : Window
             DeskTranslateBtn.ToolTip = _hasTranslationInTrack
                 ? "歌词翻译：已关闭（点击开启译文）"
                 : "歌词翻译：已关闭（当前歌曲暂无译文）";
+        }
+    }
+
+    private void UpdateRomajiButtonVisual()
+    {
+        if (DeskRomajiBtn == null || DeskRomajiBtnText == null) return;
+        if (_showRomaji)
+        {
+            DeskRomajiBtn.Background = BrushTransOnBg;
+            DeskRomajiBtn.BorderBrush = BrushTransOnBorder;
+            DeskRomajiBtnText.Foreground = Brushes.White;
+            DeskRomajiBtn.ToolTip = _hasRomajiInTrack
+                ? "音译：已开启（点击关闭罗马音 / 粤拼 / 注音）"
+                : "音译：已开启（当前歌曲暂无音译）";
+        }
+        else
+        {
+            DeskRomajiBtn.Background = BrushTransOffBg;
+            DeskRomajiBtn.BorderBrush = BrushTransOffBorder;
+            DeskRomajiBtnText.Foreground = BrushTransOffFg;
+            DeskRomajiBtn.ToolTip = _hasRomajiInTrack
+                ? "音译：已关闭（点击开启罗马音 / 粤拼 / 注音）"
+                : "音译：已关闭（当前歌曲暂无音译）";
         }
     }
 
@@ -841,6 +1181,7 @@ public partial class DesktopLyricsWindow : Window
     private void PlayPauseBtn_Click(object sender, RoutedEventArgs e) => PlayPauseRequested?.Invoke();
     private void NextBtn_Click(object sender, RoutedEventArgs e) => NextRequested?.Invoke();
     private void TranslateBtn_Click(object sender, RoutedEventArgs e) => TranslateToggleRequested?.Invoke();
+    private void RomajiBtn_Click(object sender, RoutedEventArgs e) => RomajiToggleRequested?.Invoke();
     private void ClickThroughBtn_Click(object sender, RoutedEventArgs e) => ClickThroughRequested?.Invoke();
     private void TopmostToggleBtn_Click(object sender, RoutedEventArgs e) => TopmostToggleRequested?.Invoke();
     private void RestoreBtn_Click(object sender, RoutedEventArgs e) => RestoreMainRequested?.Invoke();

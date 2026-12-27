@@ -14,13 +14,27 @@ internal static class Program
     private const BindingFlags InstanceMembers = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private static int _checks;
 
+    private static App CreateFixtureApp()
+    {
+        // PumpUntil also drains WPF's queued startup callback. Suppress it only during
+        // Application construction, before loading the real resources and controls.
+        var hooks = Dispatcher.CurrentDispatcher.Hooks;
+        void SkipStartup(object? sender, DispatcherHookEventArgs e)
+        {
+            if (e.Operation.Priority == DispatcherPriority.Send) e.Operation.Abort();
+        }
+        hooks.OperationPosted += SkipStartup;
+        try { return new App { ShutdownMode = ShutdownMode.OnExplicitShutdown }; }
+        finally { hooks.OperationPosted -= SkipStartup; }
+    }
+
     [STAThread]
     private static int Main()
     {
         try
         {
             // 加载真实生产资源，但不 Run/Shutdown：不进入 App.OnStartup/OnExit。
-            var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var app = CreateFixtureApp();
             app.InitializeComponent();
             Check(app.Resources.Contains("IconHeartOutlineGeometry"), "production application resources loaded");
 
@@ -41,6 +55,7 @@ internal static class Program
             }
 
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+            Run(nameof(CheckMergedControls), CheckMergedControls);
             Run(nameof(CheckReconnectTransport), CheckReconnectTransport);
             Run(nameof(CheckPlayingFlags), CheckPlayingFlags);
             Run(nameof(CheckTrackChanges), CheckTrackChanges);
@@ -59,6 +74,21 @@ internal static class Program
             Console.Error.WriteLine(error);
             return 1;
         }
+    }
+
+    private static void CheckMergedControls(WindowFixture fixture)
+    {
+        var window = fixture.Window;
+        Check(window.FindName("NavCloudBtn") is Button && window.FindName("NavMixedBtn") is Button,
+            "cloud and mixed playlist navigation remain available");
+        Check(window.FindName("NavRecentBtn") is Button && window.FindName("NavStatsBtn") is Button,
+            "local history and listening statistics have separate entries");
+        Check(window.FindName("ChkCloseToTray") is CheckBox && new AppSettings().CloseToTray,
+            "close-to-tray preference remains available and defaults to enabled");
+        Check(window.FindName("BigAudioFxBtn") is Button && window.FindName("SleepEnd") is Button,
+            "audio effects and sleep timer controls are present");
+        Check(window.FindName("NavDailyBtn") == null && window.FindName("NavRoamBtn") == null &&
+              window.FindName("DailyBannerCard") == null, "excluded navigation and banner stay removed");
     }
 
     private static void CheckPlayingFlags(WindowFixture fixture)
@@ -165,7 +195,7 @@ internal static class Program
         var key = Activator.CreateInstance(keyType, MusicSource.QQ, 42L, AudioQuality.ExHigh, 0, -1L)!;
         var prefetchedType = Field(window, "_prefetchedUrl").FieldType;
         var resolutionType = prefetchedType.GetConstructors().Single().GetParameters()[0].ParameterType;
-        var resolution = Activator.CreateInstance(resolutionType, [key, "https://fixture.invalid/audio", AudioQuality.ExHigh, null])!;
+        var resolution = Activator.CreateInstance(resolutionType, [key, "https://fixture.invalid/audio", AudioQuality.ExHigh, null, null, null])!;
         var prefetched = Activator.CreateInstance(prefetchedType, resolution, DateTime.UtcNow)!;
         Set(window, "_prefetchRevision", 7);
         Set(window, "_prefetchedUrl", prefetched);
@@ -314,13 +344,14 @@ internal static class Program
                 Set(Window, "_settings", new AppSettings());
                 Set(Window, "_likedSongIds", new HashSet<long>());
                 Set(Window, "_allTracksInView", new List<TrackItem>());
+                Set(Window, "_statsRankTracks", new List<TrackItem>());
                 Set(Window, "_initializingSettings", true);
                 Set(Window, "_syncingVolume", true);
                 Set(Window, "_suppressFilterRebuild", true);
                 Window.InitializeComponent();
 
                 var previewType = typeof(MainWindow).Assembly.GetType("CloudLitePlayer.Services.TaskbarPreviewService", throwOnError: true)!;
-                _preview = (IDisposable)Activator.CreateInstance(previewType, Window, (Action)(() => { }), (Action)(() => { }), (Action)(() => { }))!;
+                _preview = (IDisposable)Activator.CreateInstance(previewType, Window, (Action)(() => { }), (Action)(() => { }), (Action)(() => { }), false)!;
                 Set(Window, "_taskbarPreview", _preview);
                 Window.Loaded += (_, _) => ++_loaded;
                 Window.Closing += (_, _) => ++_closing;
@@ -356,7 +387,7 @@ internal static class Program
         public void CheckIsolation()
         {
             Check(!Window.IsLoaded && !Window.IsVisible && new WindowInteropHelper(Window).Handle == IntPtr.Zero && _loaded == 0 && _closing == 0,
-                "fixture never shows a window, creates an HWND, or runs Loaded/Closing");
+                $"fixture isolation: visible={Window.IsVisible}, handle={new WindowInteropHelper(Window).Handle}, loaded={Window.IsLoaded}, Loaded={_loaded}, Closing={_closing}");
             Check(Get(Window, "_api") == null && Get(Window, "_qq") == null && Get(Window, "_imageCache") == null,
                 "fixture never constructs music HTTP clients or the disk image cache");
             Check(!((DispatcherTimer)Get(_player, "_timer")!).IsEnabled && !_player.IsPlaying,

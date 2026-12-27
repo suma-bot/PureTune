@@ -5,7 +5,7 @@ using System.Windows.Media.Effects;
 namespace CloudLitePlayer.Effects;
 
 /// <summary>
-/// 阶段 3：Apple Liquid Glass 物理边缘倒角透镜折射 + 微弱 RGB 色散 WPF ShaderEffect（ps_3_0）。
+/// 液态玻璃 物理边缘倒角透镜折射 + 微弱 RGB 色散 WPF ShaderEffect（ps_3_0）。
 /// 严格仅挂载于底层独立的 VisualBrush 背景容器上，严禁挂载于包含文字/图标/进度条的父容器。
 /// </summary>
 public sealed class LiquidGlassRefractionEffect : ShaderEffect
@@ -37,21 +37,37 @@ public sealed class LiquidGlassRefractionEffect : ShaderEffect
             nameof(BevelWidth),
             typeof(double),
             typeof(LiquidGlassRefractionEffect),
-            new UIPropertyMetadata(14.0, PixelShaderConstantCallback(2)));
+            new UIPropertyMetadata(18.0, PixelShaderConstantCallback(2)));
 
     public static readonly DependencyProperty RefractionStrengthProperty =
         DependencyProperty.Register(
             nameof(RefractionStrength),
             typeof(double),
             typeof(LiquidGlassRefractionEffect),
-            new UIPropertyMetadata(0.035, PixelShaderConstantCallback(3)));
+            new UIPropertyMetadata(0.052, PixelShaderConstantCallback(3)));
 
     public static readonly DependencyProperty ChromaticAberrationProperty =
         DependencyProperty.Register(
             nameof(ChromaticAberration),
             typeof(double),
             typeof(LiquidGlassRefractionEffect),
-            new UIPropertyMetadata(0.008, PixelShaderConstantCallback(4)));
+            new UIPropertyMetadata(0.011, PixelShaderConstantCallback(4)));
+
+    public static readonly DependencyProperty RimHighlightStrengthProperty =
+        DependencyProperty.Register(nameof(RimHighlightStrength), typeof(double), typeof(LiquidGlassRefractionEffect),
+            new UIPropertyMetadata(0.38, PixelShaderConstantCallback(5)));
+
+    public static readonly DependencyProperty VibrancyBoostProperty =
+        DependencyProperty.Register(nameof(VibrancyBoost), typeof(double), typeof(LiquidGlassRefractionEffect),
+            new UIPropertyMetadata(1.14, PixelShaderConstantCallback(6)));
+
+    public static readonly DependencyProperty MouseUvProperty =
+        DependencyProperty.Register(nameof(MouseUv), typeof(Point), typeof(LiquidGlassRefractionEffect),
+            new UIPropertyMetadata(new Point(0.5, 0.5), PixelShaderConstantCallback(7)));
+
+    public static readonly DependencyProperty HoverGlowStrengthProperty =
+        DependencyProperty.Register(nameof(HoverGlowStrength), typeof(double), typeof(LiquidGlassRefractionEffect),
+            new UIPropertyMetadata(0.0, PixelShaderConstantCallback(8)));
 
     public LiquidGlassRefractionEffect()
     {
@@ -62,6 +78,10 @@ public sealed class LiquidGlassRefractionEffect : ShaderEffect
         UpdateShaderValue(BevelWidthProperty);
         UpdateShaderValue(RefractionStrengthProperty);
         UpdateShaderValue(ChromaticAberrationProperty);
+        UpdateShaderValue(RimHighlightStrengthProperty);
+        UpdateShaderValue(VibrancyBoostProperty);
+        UpdateShaderValue(MouseUvProperty);
+        UpdateShaderValue(HoverGlowStrengthProperty);
     }
 
     public Brush Input
@@ -84,24 +104,49 @@ public sealed class LiquidGlassRefractionEffect : ShaderEffect
         set => SetValue(CornerRadiusProperty, value);
     }
 
-    /// <summary>边缘折射倒角宽度（默认 14.0 像素）。</summary>
+    /// <summary>边缘折射倒角宽度（默认 18.0 像素）。</summary>
     public double BevelWidth
     {
         get => (double)GetValue(BevelWidthProperty);
         set => SetValue(BevelWidthProperty, value);
     }
 
-    /// <summary>折射弯曲强度（默认 0.035）。</summary>
+    /// <summary>折射弯曲强度（默认 0.052）。</summary>
     public double RefractionStrength
     {
         get => (double)GetValue(RefractionStrengthProperty);
         set => SetValue(RefractionStrengthProperty, value);
     }
 
-    /// <summary>边缘 RGB 色散强度（默认 0.008）。</summary>
+    /// <summary>边缘 RGB 色散强度（默认 0.011）。</summary>
     public double ChromaticAberration
     {
         get => (double)GetValue(ChromaticAberrationProperty);
         set => SetValue(ChromaticAberrationProperty, value);
     }
+
+    public double RimHighlightStrength
+    {
+        get => (double)GetValue(RimHighlightStrengthProperty);
+        set => SetValue(RimHighlightStrengthProperty, value);
+    }
+
+    public double VibrancyBoost
+    {
+        get => (double)GetValue(VibrancyBoostProperty);
+        set => SetValue(VibrancyBoostProperty, value);
+    }
+
+    public Point MouseUv
+    {
+        get => (Point)GetValue(MouseUvProperty);
+        set => SetValue(MouseUvProperty, value);
+    }
+
+    public double HoverGlowStrength
+    {
+        get => (double)GetValue(HoverGlowStrengthProperty);
+        set => SetValue(HoverGlowStrengthProperty, value);
+    }
+
 }

@@ -34,6 +34,14 @@ public sealed class TrayIconService : IDisposable
     private const uint CMD_PLAY_PAUSE = 2;
     private const uint CMD_NEXT = 3;
     private const uint CMD_EXIT = 4;
+    private const uint CMD_PREV = 5, CMD_SPATIAL = 6, CMD_LYRICS = 7, CMD_SLEEP = 8;
+    private const uint MF_CHECKED = 8, MF_POPUP = 16;
+    internal static readonly string[] SleepLabels = ["关闭", "15 分钟", "30 分钟", "60 分钟", "播完当前这首"];
+    internal Func<(bool Spatial, bool Lyrics, int Sleep)>? ReadOptions { get; set; }
+    internal event Action? PreviousTrackRequested;
+    internal event Action? SpatialRequested;
+    internal event Action? LyricsRequested;
+    internal event Action<int>? SleepRequested;
 
     private readonly IntPtr _hwnd;
     private readonly Func<bool> _isPlayingProvider;
@@ -86,10 +94,11 @@ public sealed class TrayIconService : IDisposable
 
     public void UpdateTooltip(string tooltip)
     {
-        if (_disposed || !_added || _hwnd == IntPtr.Zero) return;
+        if (_disposed || _hwnd == IntPtr.Zero) return;
         string trimmed = TruncateTooltip(tooltip);
         if (trimmed == _tooltip) return;
         _tooltip = trimmed;
+        if (!_added) return;
 
         var nid = CreateNotifyData();
         Shell_NotifyIconW(NIM_MODIFY, ref nid);
@@ -139,7 +148,24 @@ public sealed class TrayIconService : IDisposable
 
             AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_RESTORE, "显示 PureTune");
             AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_PLAY_PAUSE, playing ? "暂停播放" : "继续播放");
+            AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_PREV, "上一首");
             AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_NEXT, "下一首");
+            AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
+            var options = ReadOptions?.Invoke() ?? default;
+            AppendMenuW(menu, options.Spatial ? MF_CHECKED : MF_STRING, CMD_SPATIAL, "3D 丽音");
+            AppendMenuW(menu, options.Lyrics ? MF_CHECKED : MF_STRING, CMD_LYRICS, "桌面歌词");
+            var sleep = CreatePopupMenu();
+            if (sleep != IntPtr.Zero)
+            {
+                try
+                {
+                    for (int i = 0; i < SleepLabels.Length; ++i)
+                        AppendMenuW(sleep, i == options.Sleep ? MF_CHECKED : MF_STRING, CMD_SLEEP + (uint)i, SleepLabels[i]);
+                    if (AppendMenuW(menu, MF_POPUP, (nuint)sleep, "睡眠定时"))
+                        sleep = IntPtr.Zero; // DestroyMenu on the parent owns the submenu.
+                }
+                finally { if (sleep != IntPtr.Zero) DestroyMenu(sleep); }
+            }
             AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
             AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_EXIT, "退出 PureTune");
 
@@ -156,6 +182,10 @@ public sealed class TrayIconService : IDisposable
                 case CMD_PLAY_PAUSE:
                     PlayPauseRequested?.Invoke();
                     break;
+                case CMD_PREV: PreviousTrackRequested?.Invoke(); break;
+                case CMD_SPATIAL: SpatialRequested?.Invoke(); break;
+                case CMD_LYRICS: LyricsRequested?.Invoke(); break;
+                case >= CMD_SLEEP and <= CMD_SLEEP + 4: SleepRequested?.Invoke((int)(cmd - CMD_SLEEP)); break;
                 case CMD_NEXT:
                     NextTrackRequested?.Invoke();
                     break;
