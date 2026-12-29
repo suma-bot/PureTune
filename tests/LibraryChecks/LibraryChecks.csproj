@@ -7,9 +7,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../CloudLitePlayer/Models/MusicModels.cs" Link="Models/MusicModels.cs" />
-    <Compile Include="../../CloudLitePlayer/Models/TrackKey.cs" Link="Models/TrackKey.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/AppPaths.cs" Link="Services/AppPaths.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/MixedPlaylistStore.cs" Link="Services/MixedPlaylistStore.cs" />
+    <Compile Include="../../PureTune/Models/MusicModels.cs" Link="Models/MusicModels.cs" />
+    <Compile Include="../../PureTune/Models/TrackKey.cs" Link="Models/TrackKey.cs" />
+    <Compile Include="../../PureTune/Services/AppPaths.cs" Link="Services/AppPaths.cs" />
+    <Compile Include="../../PureTune/Services/MixedPlaylistStore.cs" Link="Services/MixedPlaylistStore.cs" />
   </ItemGroup>
 </Project>

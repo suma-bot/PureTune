@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PureTune</title>
+    <script>
+      (function () {
+        try {
+          var p = new URLSearchParams(location.search);
+          var t = p.get('theme') || localStorage.getItem('pt_theme');
+          var preset = p.get('preset') || localStorage.getItem('pt_preset');
+          if (t === 'light' || t === 'warm') document.documentElement.setAttribute('data-theme', t);
+          if (preset) document.documentElement.dataset.preset = preset;
+        } catch (_) {}
+      })();
+    </script>
+  </head>
+  <body class="select-none overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

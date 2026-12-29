@@ -10,18 +10,18 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/AudioCompatibilityBuffer.cs" Link="Source/AudioCompatibilityBuffer.cs" />
-    <Compile Include="../../CloudLitePlayer/Models/MusicModels.cs" Link="Source/MusicModels.cs" />
-    <Compile Include="../../CloudLitePlayer/Models/TrackKey.cs" Link="Source/TrackKey.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/AppPaths.cs" Link="Source/AppPaths.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/AppSettingsService.cs" Link="Source/AppSettingsService.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/AudioEqualizerDsp.cs" Link="Source/AudioEqualizerDsp.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/DiagnosticLogger.cs" Link="Source/DiagnosticLogger.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/NeteaseAudioUrlPolicy.cs" Link="Source/NeteaseAudioUrlPolicy.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/ProxyFallbackHttpHandler.cs" Link="Source/ProxyFallbackHttpHandler.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/NeteaseApiClient.cs" Link="Source/NeteaseApiClient.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/NeteaseCloudDrive.cs" Link="Source/NeteaseCloudDrive.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/NeteaseCrypto.cs" Link="Source/NeteaseCrypto.cs" />
-    <Compile Include="../../CloudLitePlayer/Services/LrcParser.cs" Link="Source/LrcParser.cs" />
+    <Compile Include="../../PureTune/Models/MusicModels.cs" Link="Source/MusicModels.cs" />
+    <Compile Include="../../PureTune/Models/TrackKey.cs" Link="Source/TrackKey.cs" />
+    <Compile Include="../../PureTune/Services/AppPaths.cs" Link="Source/AppPaths.cs" />
+    <Compile Include="../../PureTune/Services/AppSettingsService.cs" Link="Source/AppSettingsService.cs" />
+    <Compile Include="../../PureTune/Services/StreamTempStore.cs" Link="Source/StreamTempStore.cs" />
+    <Compile Include="../../PureTune/Services/AudioEqualizerDsp.cs" Link="Source/AudioEqualizerDsp.cs" />
+    <Compile Include="../../PureTune/Services/DiagnosticLogger.cs" Link="Source/DiagnosticLogger.cs" />
+    <Compile Include="../../PureTune/Services/NeteaseAudioUrlPolicy.cs" Link="Source/NeteaseAudioUrlPolicy.cs" />
+    <Compile Include="../../PureTune/Services/ProxyFallbackHttpHandler.cs" Link="Source/ProxyFallbackHttpHandler.cs" />
+    <Compile Include="../../PureTune/Services/NeteaseApiClient.cs" Link="Source/NeteaseApiClient.cs" />
+    <Compile Include="../../PureTune/Services/NeteaseCloudDrive.cs" Link="Source/NeteaseCloudDrive.cs" />
+    <Compile Include="../../PureTune/Services/NeteaseCrypto.cs" Link="Source/NeteaseCrypto.cs" />
+    <Compile Include="../../PureTune/Services/LrcParser.cs" Link="Source/LrcParser.cs" />
   </ItemGroup>
 </Project>

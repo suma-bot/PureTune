@@ -1,9 +1,24 @@
+# Build outputs
 **/bin/
 **/obj/
-.vs/
-*.user
-/dist/
-/release/
-/artifacts/
+dist/
+share/
+release/
+artifacts/
+PureTune/wwwroot/
 **/*_wpftmp.csproj
 tests/**/artifacts/
+
+# Frontend dependencies & caches
+web/node_modules/
+web/dist/
+web/.vite/
+*.tsbuildinfo
+
+# IDE & OS files
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
